@@ -179,5 +179,11 @@ export PATH="\$HOME/.local/bin:\$PATH"
 source "$ENV_DIR/bin/activate"
 ACT
 
+# ---------------------------------------------------------------- 8. lock versions
+# Isaac Lab's installer upgrades numpy, pillow and tensordict past what
+# Isaac Sim 5.1.0 and PyTorch 2.7.0 accept. Put them back and lock them.
+step "Locking package versions and checking the install"
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fix_versions.sh"
+
 step "Setup finished"
 echo "Next:  bash smoke_test.sh"
