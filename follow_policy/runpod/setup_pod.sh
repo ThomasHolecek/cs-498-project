@@ -58,7 +58,10 @@ rm -f "$WORKSPACE/.write_test"
 command -v nvidia-smi >/dev/null || die "nvidia-smi not found. This pod has no NVIDIA GPU."
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 
-GLIBC="$(ldd --version | head -n1 | grep -oE '[0-9]+\.[0-9]+$' || echo 0.0)"
+# getconf prints one line, so nothing is cut off mid-pipe. (The old version used
+# "ldd | head", which tripped pipefail and broke the version check.)
+GLIBC="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')"
+GLIBC="${GLIBC:-0.0}"
 if [ "$(printf '%s\n' "2.35" "$GLIBC" | sort -V | head -n1)" != "2.35" ]; then
   die "GLIBC is $GLIBC. Isaac Sim's pip package needs 2.35 or newer. Use an Ubuntu 22.04 (or newer) image."
 fi
