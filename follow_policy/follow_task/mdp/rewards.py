@@ -29,6 +29,8 @@ To add a term, write the function here, then list it in ``RewardsCfg`` in
 
 from __future__ import annotations
 
+from numpy import exp
+
 import torch
 
 from ..sim_core import FOLLOW, IDLE, SHOO, STOP  # noqa: F401  (for Will's terms)
@@ -41,6 +43,15 @@ def placeholder_distance(env) -> torch.Tensor:
     following = (sim.mode == FOLLOW).float()
     return -torch.abs(sim.distance - middle) * following
 
+def distance_reward(env, near: float = 1.0 , far: float = 1.3, width: float = 0.25)-> torch.Tensor:
+    "Reward for being in the correct distance range"
+    sim = env.follow_sim
+    distance = sim.distance
+    nearest = torch.clamp(distance, min=near, max = far)
+    error = torch.abs(distance - nearest)
+    score = torch.exp(-(error / width) ** 2)
+    following = (sim.mode == FOLLOW).float()
+    return score * following
 
 # ---------------------------------------------------------------------------
 # WILL: your reward terms go below. Ideas from the plan, none of them written:

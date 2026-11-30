@@ -62,7 +62,7 @@ PITCH_MAX_DEG = 20.0
 
 # Sign conventions. If the head turns the wrong way, flip the sign here.    VERIFY
 # +1 means: target is to the right in the image  ->  yaw command goes positive
-YAW_SIGN = 1.0
+YAW_SIGN = -1.0
 # +1 means: target is below image center         ->  pitch command goes positive
 PITCH_SIGN = 1.0
 
