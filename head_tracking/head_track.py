@@ -386,10 +386,7 @@ class HeadTracker:
         person_x, person_y = person.box_center
         return math.hypot(last_x - person_x, last_y - person_y)
     def choose_target(self, people):
-<<<<<<< HEAD
         
-=======
->>>>>>> 4fc2492ff0315820bd477b551b76cbe89246324a
         """
         people: list[Person] detected this frame (may be empty).
         Returns the Person that is our locked target this frame, or None.
