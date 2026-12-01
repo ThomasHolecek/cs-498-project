@@ -39,6 +39,21 @@
   "reject": false,
   "start": 6
  },
+ "thomas1_k1_20261114-014219-010": {
+  "end": 22,
+  "reject": false,
+  "start": 6
+ },
+ "thomas1_k1_20261114-014219-011": {
+  "end": 21,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-012": {
+  "end": 19,
+  "reject": false,
+  "start": 0
+ },
  "thomas1_k1_20261114-014219-013": {
   "end": 14,
   "reject": false,
@@ -78,6 +93,21 @@
   "end": 21,
   "reject": false,
   "start": 5
+ },
+ "thomas1_k1_20261114-014219-021": {
+  "end": 22,
+  "reject": false,
+  "start": 6
+ },
+ "thomas1_k1_20261114-014219-022": {
+  "end": 19,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-023": {
+  "end": 21,
+  "reject": false,
+  "start": 0
  },
  "thomas1_k1_20261114-014219-024": {
   "end": 13,
@@ -119,6 +149,21 @@
   "reject": false,
   "start": 3
  },
+ "thomas1_k1_20261114-014219-032": {
+  "end": 23,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-033": {
+  "end": 19,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-034": {
+  "end": 19,
+  "reject": false,
+  "start": 0
+ },
  "thomas1_k1_20261114-014219-035": {
   "end": 16,
   "reject": false,
@@ -158,6 +203,21 @@
   "end": 35,
   "reject": false,
   "start": 7
+ },
+ "thomas1_k1_20261114-014219-043": {
+  "end": 18,
+  "reject": false,
+  "start": 5
+ },
+ "thomas1_k1_20261114-014219-044": {
+  "end": 25,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-045": {
+  "end": 25,
+  "reject": false,
+  "start": 0
  },
  "thomas1_k1_20261114-014219-046": {
   "end": 14,
@@ -199,6 +259,21 @@
   "reject": false,
   "start": 6
  },
+ "thomas1_k1_20261114-014219-054": {
+  "end": 29,
+  "reject": false,
+  "start": 7
+ },
+ "thomas1_k1_20261114-014219-055": {
+  "end": 25,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-056": {
+  "end": 25,
+  "reject": true,
+  "start": 0
+ },
  "thomas1_k1_20261114-014219-057": {
   "end": 14,
   "reject": false,
@@ -238,6 +313,21 @@
   "end": 28,
   "reject": false,
   "start": 2
+ },
+ "thomas1_k1_20261114-014219-065": {
+  "end": 30,
+  "reject": false,
+  "start": 6
+ },
+ "thomas1_k1_20261114-014219-066": {
+  "end": 25,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-067": {
+  "end": 25,
+  "reject": false,
+  "start": 0
  },
  "thomas1_k1_20261114-014219-068": {
   "end": 14,
@@ -279,6 +369,21 @@
   "reject": false,
   "start": 2
  },
+ "thomas1_k1_20261114-014219-076": {
+  "end": 29,
+  "reject": false,
+  "start": 5
+ },
+ "thomas1_k1_20261114-014219-077": {
+  "end": 25,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-078": {
+  "end": 24,
+  "reject": false,
+  "start": 0
+ },
  "thomas1_k1_20261114-014219-080": {
   "end": 16,
   "reject": false,
@@ -318,6 +423,21 @@
   "end": 36,
   "reject": false,
   "start": 3
+ },
+ "thomas1_k1_20261114-014219-088": {
+  "end": 24,
+  "reject": false,
+  "start": 4
+ },
+ "thomas1_k1_20261114-014219-089": {
+  "end": 25,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-090": {
+  "end": 24,
+  "reject": false,
+  "start": 0
  },
  "thomas1_k1_20261114-014219-091": {
   "end": 14,
@@ -359,6 +479,21 @@
   "reject": false,
   "start": 5
  },
+ "thomas1_k1_20261114-014219-099": {
+  "end": 29,
+  "reject": false,
+  "start": 5
+ },
+ "thomas1_k1_20261114-014219-100": {
+  "end": 24,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-101": {
+  "end": 24,
+  "reject": false,
+  "start": 0
+ },
  "thomas1_k1_20261114-014219-102": {
   "end": 14,
   "reject": false,
@@ -398,6 +533,21 @@
   "end": 36,
   "reject": false,
   "start": 3
+ },
+ "thomas1_k1_20261114-014219-110": {
+  "end": 29,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-111": {
+  "end": 24,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-112": {
+  "end": 25,
+  "reject": false,
+  "start": 0
  },
  "thomas1_k1_20261114-014219-113": {
   "end": 18,
@@ -439,6 +589,21 @@
   "reject": false,
   "start": 3
  },
+ "thomas1_k1_20261114-014219-121": {
+  "end": 29,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-122": {
+  "end": 25,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-123": {
+  "end": 24,
+  "reject": false,
+  "start": 0
+ },
  "thomas1_k1_20261114-014219-124": {
   "end": 13,
   "reject": false,
@@ -477,6 +642,21 @@
  "thomas1_k1_20261114-014219-131": {
   "end": 43,
   "reject": true,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-132": {
+  "end": 34,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-134": {
+  "end": 29,
+  "reject": false,
+  "start": 0
+ },
+ "thomas1_k1_20261114-014219-135": {
+  "end": 25,
+  "reject": false,
   "start": 0
  }
 }

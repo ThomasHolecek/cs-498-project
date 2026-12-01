@@ -17,6 +17,8 @@
 #   C       clear the trim (use the whole clip)
 #   X       reject / un-reject the clip (bad take, wrong gesture...)
 #   V       switch between the video and a skeleton-only view (drawn from the saved landmarks)
+#   L       show / hide depth labels (metres) on the main body points
+# Hover the mouse over any landmark to see its name and depth (needs a clip recorded with --depth-topic).
 #   1-4     relabel: 1 come_here  2 shoo  3 stop  4 none
 #   N / ENTER  accept and go to the next clip      P  previous clip
 #   Q / ESC    save and quit
@@ -44,12 +46,20 @@ VIDEO_H = 520
 MARGIN = 30
 TL_TOP = HEADER_H + VIDEO_H + 80          # timeline box, in window coordinates
 TL_BOTTOM = TL_TOP + 70
-TOTAL_H = TL_BOTTOM + 128
+TOTAL_H = TL_BOTTOM + 164
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 KEY_HELP = [("SPACE", "play/pause"), ("A / D", "step frame"), ("[ ]", "set start / end"), ("T", "auto-trim"), ("V", "video / skeleton"),
-            ("C", "clear trim"), ("X", "reject clip"), ("1-4", "relabel"), ("N / P", "next / prev"), ("Q", "save+quit")]
+            ("C", "clear trim"), ("X", "reject clip"), ("1-4", "relabel"), ("L", "depth labels"), ("N / P", "next / prev"), ("Q", "save+quit")]
 LEFT_KEYS = {2424832, 65361, 63234}   # arrow codes on Windows / Linux / macOS
 RIGHT_KEYS = {2555904, 65363, 63235}
+POSE_NAMES = ["nose", "left eye inner", "left eye", "left eye outer", "right eye inner", "right eye", "right eye outer",
+              "left ear", "right ear", "mouth left", "mouth right", "left shoulder", "right shoulder", "left elbow",
+              "right elbow", "left wrist", "right wrist", "left pinky", "right pinky", "left index", "right index",
+              "left thumb", "right thumb", "left hip", "right hip", "left knee", "right knee", "left ankle", "right ankle",
+              "left heel", "right heel", "left foot index", "right foot index"]
+HAND_NAMES = ["wrist"] + [f"{f} {j}" for f in ("thumb", "index", "middle", "ring", "pinky")
+                          for j in (("cmc", "mcp", "ip", "tip") if f == "thumb" else ("mcp", "pip", "dip", "tip"))]
+LABELED = (0, 11, 12, 13, 14, 15, 16)   # pose points that get a depth label when L is on
 LABEL_COLORS = {"come_here": (0, 200, 0), "shoo": (0, 140, 255), "stop": (60, 60, 255), "none": (200, 200, 200)}
 
 
@@ -136,6 +146,22 @@ def draw_row(img, row, bold=False):
                     cv2.circle(img, p, 4, (0, 0, 255), -1, cv2.LINE_AA)
 
 
+def valid(v):
+    return v is not None and not pd.isna(v)
+
+
+def landmark_points(row):
+    """[(name, x, y, depth, key)] for every landmark saved in this row. depth is None if not recorded."""
+    pts = []
+    for i in range(33):
+        pts.append((POSE_NAMES[i], row.get(f"pose{i}_x"), row.get(f"pose{i}_y"), row.get(f"pose{i}_d"), ("pose", i)))
+    for side, word in (("l", "left"), ("r", "right")):
+        for i in range(21):
+            pts.append((f"{word} hand {HAND_NAMES[i]}", row.get(f"{side}hand{i}_x"), row.get(f"{side}hand{i}_y"),
+                        row.get(f"{side}hand{i}_d"), (side, i)))
+    return [(n, x, y, d if valid(d) else None, k) for n, x, y, d, k in pts if valid(x) and valid(y)]
+
+
 def text(img, s, org, scale=0.8, color=(255, 255, 255), thickness=2):
     # dark box behind the text (an outline drawn as thicker text misaligns in OpenCV 5)
     (w, h), base = cv2.getTextSize(s, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
@@ -155,6 +181,7 @@ class Reviewer:
         self.playing, self.last_step = False, 0.0
         self.message, self.message_until = "", 0.0
         self.dragging = False
+        self.mouse, self.show_depth = None, False   # mouse: last position in window coordinates
         self.load()
 
     # ---- state
@@ -235,6 +262,9 @@ class Reviewer:
         elif ch == "v":
             self.skeleton = not self.skeleton
             self.say("skeleton only" if self.skeleton else "video")
+        elif ch == "l":
+            self.show_depth = not self.show_depth
+            self.say("depth labels on" if self.show_depth else "depth labels off")
         elif ch == "c":
             e["start"], e["end"] = 0, c.n - 1
         elif ch == "x":
@@ -261,6 +291,8 @@ class Reviewer:
         return int(round(min(max(frac, 0.0), 1.0) * (c.n - 1)))
 
     def on_mouse(self, event, x, y, flags, param):
+        if event in (cv2.EVENT_MOUSEMOVE, cv2.EVENT_LBUTTONDOWN):
+            self.mouse = (x, y)
         top, bottom = TL_TOP - 14, TL_BOTTOM + 14
         if event == cv2.EVENT_LBUTTONDOWN and top <= y <= bottom:
             self.dragging, self.playing = True, False
@@ -278,6 +310,26 @@ class Reviewer:
             self.pos = self.pos + 1 if self.pos < self.entry["end"] else self.entry["start"]
 
     # ---- drawing
+    def draw_depth(self, canvas, row, vx, vy, vw, vh):
+        """Depth labels on the main body points (L), and a tooltip for the landmark under the mouse."""
+        pts = [(n, vx + x * vw, vy + y * vh, d, k) for n, x, y, d, k in landmark_points(row)]
+        if self.show_depth:
+            for n, px, py, d, (kind, i) in pts:
+                if kind == "pose" and i in LABELED:
+                    cv2.putText(canvas, f"{d:.2f}m" if d is not None else "-", (int(px) + 8, int(py) - 6), FONT, 0.55,
+                                (0, 255, 255) if d is not None else (140, 140, 140), 2, cv2.LINE_AA)
+        if self.mouse is None or not pts:
+            return
+        mx, my = self.mouse
+        n, px, py, d, _ = min(pts, key=lambda p: (p[1] - mx) ** 2 + (p[2] - my) ** 2)
+        if (px - mx) ** 2 + (py - my) ** 2 > 22 ** 2:
+            return
+        cv2.circle(canvas, (int(px), int(py)), 11, (0, 255, 255), 2, cv2.LINE_AA)
+        label = f"{n}: {d:.2f} m" if d is not None else f"{n}: no depth"
+        tw = cv2.getTextSize(label, FONT, 0.8, 2)[0][0]
+        tx = int(min(max(px + 16, 8), VIEW_W - tw - 12))
+        text(canvas, label, (tx, int(max(py - 16, HEADER_H + 30))), 0.8, (0, 255, 255) if d is not None else (180, 180, 180))
+
     def render(self):
         c, e = self.clip, self.entry
         frames = c.frames()
@@ -298,6 +350,7 @@ class Reviewer:
         vx, vy = (VIEW_W - vw) // 2, HEADER_H + (VIDEO_H - vh) // 2
         canvas[HEADER_H:HEADER_H + VIDEO_H] = 0
         canvas[vy:vy + vh, vx:vx + vw] = img
+        self.draw_depth(canvas, row, vx, vy, vw, vh)
         rejected = e.get("reject", False)
         inside = e["start"] <= self.pos <= e["end"]
         if rejected:
@@ -331,6 +384,9 @@ class Reviewer:
              (MARGIN, HEADER_H + VIDEO_H + 34), 0.8)
         text(canvas, f"now: frame {self.pos}  ({c.t[self.pos] / 1000:.2f} s)", (VIEW_W - 360, HEADER_H + VIDEO_H + 34), 0.8,
              (255, 255, 255))
+        torso = row.get("torso_depth_m")
+        if valid(torso):
+            text(canvas, f"person {torso:.2f} m away", (VIEW_W - 360, HEADER_H + VIDEO_H + 62), 0.7, (0, 255, 255))
 
         # timeline: trimmed part highlighted, wrist-motion curve, playhead
         x = lambda f: int(MARGIN + f / max(c.n - 1, 1) * (VIEW_W - 2 * MARGIN))

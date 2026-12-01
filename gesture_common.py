@@ -21,7 +21,8 @@ CLIPS_DIR = os.path.join(HERE, "clips")
 MODEL_DIR = os.path.join(HERE, "models")
 
 LABELS = list(CLIPS)   # come_here, shoo, stop, none
-WINDOW_S = 1.0         # the classifier looks at the last 1 s; clips are longer so training takes random crops
+WINDOW_S = 1.25        # the classifier looks at the last 1.25 s; clips are longer so training takes random crops.
+                       # 1.25 s beat 1.0 s on every held-out person (0.745 vs 0.719); 1.5 s was a bit better still (0.757) but slower to react
 SEQ_LEN = 24           # each window is resampled to this many time steps
 
 N_HAND = 21
@@ -33,6 +34,62 @@ ARM_JOINTS = [11, 13, 15, 12, 14, 16]  # shoulders, elbows, wrists: left arm the
 
 HAND_CONNECTIONS = vision.HandLandmarksConnections.HAND_CONNECTIONS
 POSE_LINES = [(11, 12), (11, 13), (13, 15), (12, 14), (14, 16), (11, 23), (12, 24), (23, 24)]
+
+
+# ---------------------------------------------------------------- robot state
+# What the robot is doing, changed by each fired command (live_gestures.py, gesture_head_track.py):
+#   come_here -> FOLLOWING        (from any state; also resumes after stop)
+#   stop      -> STOPPED          (only while FOLLOWING / STOPPED: nothing to stop otherwise)
+#   shoo      -> NOT FOLLOWING
+# STOPPED only lasts STOP_TIMEOUT_S: then it goes back to FOLLOWING. Another stop restarts the timer
+# (holding the palm up re-fires stop every cooldown, so the timer counts from when the hand goes down).
+# Gestures are recognised immediately, but the state changes at most once per MIN_STATE_S (see StateHold).
+FOLLOWING, STOPPED, NOT_FOLLOWING = "FOLLOWING", "STOPPED", "NOT FOLLOWING"
+STATE_COLORS = {FOLLOWING: (0, 220, 0), STOPPED: (0, 0, 255), NOT_FOLLOWING: (160, 160, 160)}  # BGR
+MIN_STATE_S = 1.5
+STOP_TIMEOUT_S = 8.0
+
+
+def next_state(state, command):
+    if command == "come_here":
+        return FOLLOWING
+    if command == "stop" and state != NOT_FOLLOWING:
+        return STOPPED
+    if command == "shoo":
+        return NOT_FOLLOWING
+    return state
+
+
+def stop_left(state, stopped_at, now):
+    """Seconds left on the stop timer (0 once it has run out; only meaningful while STOPPED)."""
+    return max(0.0, STOP_TIMEOUT_S - (now - stopped_at)) if state == STOPPED else 0.0
+
+
+def state_text(state, stopped_at, now):
+    return f"{state} ({stop_left(state, stopped_at, now):.0f}s)" if state == STOPPED else state
+
+
+class StateHold:
+    """Commands are recognised straight away, but the state changes at most once per hold_s.
+    A command that would change the state sooner waits (the latest one wins) and is applied once
+    hold_s has passed since the last change. Commands that don't change the state go through at once."""
+
+    def __init__(self, hold_s=MIN_STATE_S):
+        self.hold_s, self.pending, self.changed_at = hold_s, None, -1e9
+
+    def push(self, command):
+        self.pending = command
+
+    def pop(self, state, now):
+        """The pending command if it may be applied now, else None."""
+        c = self.pending
+        if c is None or (next_state(state, c) != state and now - self.changed_at < self.hold_s):
+            return None
+        self.pending = None
+        return c
+
+    def changed(self, now):
+        self.changed_at = now
 
 
 # ---------------------------------------------------------------- trims
@@ -165,8 +222,17 @@ def _pick_active_hand(hands, present, pose, pose_ok):
     return best
 
 
-def frame_features(df):
-    """Per-frame features (N, F), invariant to distance from camera and to which hand is used."""
+def _joint_angle(a, b, c):
+    """Angle at b between points a-b-c for (N,2) arrays, scaled to [0, 1] (pi -> 1)."""
+    u, v = a - b, c - b
+    denom = np.linalg.norm(u, axis=1) * np.linalg.norm(v, axis=1)
+    cos = (u * v).sum(1) / np.where(denom < 1e-6, 1.0, denom)
+    return np.arccos(np.clip(cos, -1.0, 1.0)) / np.pi
+
+
+def frame_features(df, elbow=False, palm=False):
+    """Per-frame features (N, F), invariant to distance from camera and to which hand is used.
+    elbow=True appends the two elbow angles; palm=True appends MediaPipe's open-palm flag."""
     n = len(df)
     aspect = float(df["img_w"].iloc[0]) / float(df["img_h"].iloc[0])
     hands = {s: df[HAND_COLS[s]].to_numpy(float).reshape(n, N_HAND, 3) for s in SIDES}
@@ -191,9 +257,9 @@ def frame_features(df):
     wrist_body = (hand[:, 0, :2] - center) / scale                             # (N,2)
 
     # hand shape: wrist-relative, unit = wrist -> middle knuckle length
-    palm = np.linalg.norm(hand[:, 9, :2] - hand[:, 0, :2], axis=1)[:, None, None]
-    palm = np.where(palm < 1e-4, 1.0, palm)
-    shape = (hand - hand[:, :1]) / palm                                        # (N,21,3)
+    palm_len = np.linalg.norm(hand[:, 9, :2] - hand[:, 0, :2], axis=1)[:, None, None]
+    palm_len = np.where(palm_len < 1e-4, 1.0, palm_len)
+    shape = (hand - hand[:, :1]) / palm_len                                      # (N,21,3)
 
     # mirror left-handed gestures onto the right hand
     if side == "l":
@@ -202,13 +268,24 @@ def frame_features(df):
         arms[..., 0] *= -1
         arms = arms[:, [3, 4, 5, 0, 1, 2]]
 
-    return np.concatenate([
+    feats = [
         hand_ok[:, None].astype(float),
         pose_ok[:, None].astype(float),
         shape.reshape(n, -1),
         wrist_body,
         arms.reshape(n, -1),
-    ], axis=1)
+    ]
+    if elbow:
+        # elbow angle per arm (0 = fully folded, 1 = straight), in the same arm order as `arms`
+        feats.append(np.stack([_joint_angle(arms[:, i], arms[:, i + 1], arms[:, i + 2]) for i in (0, 3)], axis=1))
+    if palm:
+        # 1 when MediaPipe's built-in recognizer calls either hand an open palm (the stop gesture)
+        is_palm = np.zeros(n, bool)
+        for col in ("lhand_gesture", "rhand_gesture"):
+            if col in df:
+                is_palm |= (df[col] == "Open_Palm").to_numpy()
+        feats.append(is_palm[:, None].astype(float))
+    return np.concatenate(feats, axis=1)
 
 
 def resample(x, t, n=SEQ_LEN):
@@ -225,8 +302,8 @@ def window(df, start_ms, length_s=WINDOW_S):
     return df[(t >= start_ms) & (t <= start_ms + length_s * 1000)]
 
 
-def clip_features(df, n=SEQ_LEN):
+def clip_features(df, n=SEQ_LEN, elbow=False, palm=False):
     """(n, 2F) array: resampled per-frame features plus their frame-to-frame velocity."""
-    x = resample(frame_features(df), df["t_ms"].to_numpy(float), n)
+    x = resample(frame_features(df, elbow, palm), df["t_ms"].to_numpy(float), n)
     v = np.diff(x, axis=0, prepend=x[:1])
     return np.concatenate([x, v], axis=1).astype(np.float32)

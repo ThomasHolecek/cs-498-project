@@ -103,6 +103,10 @@ TORSO = (11, 12, 23, 24)    # shoulders + hips, for the single "how far is the p
 
 MIN_DETECTED = 0.8   # a clip whose body is found in fewer frames than this gets flagged for redo
 NOSE, LEFT_WRIST, RIGHT_WRIST = 0, 15, 16   # pose landmark ids for the PERSON's left and right wrist
+LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_ELBOW, RIGHT_ELBOW = 11, 12, 13, 14
+MAX_HANDS = 4      # so with two people in view both of the main person's hands are found; costs ~1 ms/frame over 2
+HAND_REACH = 1.0   # a hand is only the person's if its wrist is within this many shoulder widths of their pose wrist
+                   # (in the recorded data it's within 0.4 shoulder widths 99% of the time)
 WIN = "gesture recorder"
 
 
@@ -137,7 +141,7 @@ class Detector:
         return vision.GestureRecognizer.create_from_options(vision.GestureRecognizerOptions(
             base_options=mp.tasks.BaseOptions(model_asset_path=HAND_MODEL),
             running_mode=vision.RunningMode.VIDEO,
-            num_hands=2,
+            num_hands=MAX_HANDS,
         ))
 
     def _rebuild(self, which, err):
@@ -175,11 +179,35 @@ class Detector:
         return pose, hands
 
 
-def assign_hands(pose, hands, w, h):
+ARMS = {"l": (LEFT_ELBOW, LEFT_WRIST), "r": (RIGHT_ELBOW, RIGHT_WRIST)}
+
+
+def hand_fit(body, hand, side, w, h):
+    """How badly a detected hand fits one of this body's arms, in shoulder widths (lower is better).
+
+    Mainly the distance from the hand's wrist to the pose wrist. The elbow -> wrist direction adds a
+    small penalty when the hand points back along the forearm instead of continuing it, which tells
+    apart two people's hands that are close together (e.g. standing side by side)."""
+    elbow, wrist = (body[j] for j in ARMS[side])
+    ls, rs = body[LEFT_SHOULDER], body[RIGHT_SHOULDER]
+    unit = max(1e-6, math.hypot((ls.x - rs.x) * w, (ls.y - rs.y) * h))
+    hw, knuckle = hand[0], hand[9]   # hand landmark 0 is the wrist, 9 the middle-finger knuckle
+    dist = math.hypot((hw.x - wrist.x) * w, (hw.y - wrist.y) * h) / unit
+    fx, fy = (wrist.x - elbow.x) * w, (wrist.y - elbow.y) * h
+    gx, gy = (knuckle.x - hw.x) * w, (knuckle.y - hw.y) * h
+    norm = math.hypot(fx, fy) * math.hypot(gx, gy)
+    cos = (fx * gx + fy * gy) / norm if norm > 1e-6 else 1.0
+    return dist + 0.25 * (1 - cos)   # 0 when the hand continues the forearm, 0.5 when it points back at the elbow
+
+
+def assign_hands(pose, hands, w, h, others=()):
     """Map detected hands to the person's arms: {"l": hand_index, "r": hand_index}.
 
-    Each hand is matched to the nearest pose wrist. That's more reliable than MediaPipe's
-    own left/right guess, which assumes a mirrored selfie image (our frames aren't mirrored).
+    Each arm (elbow -> wrist) gets the hand that fits it best (hand_fit), a hand is used at most
+    once, and a hand further than HAND_REACH from both arms is left out, since it's someone else's.
+    others: pose landmarks of other people in view; a hand that fits one of their arms better isn't
+    taken. Matching to the body is more reliable than MediaPipe's own left/right guess, which assumes
+    a mirrored selfie image (our frames aren't mirrored).
     """
     n = len(hands.hand_landmarks)
     if n == 0:
@@ -192,16 +220,21 @@ def assign_hands(pose, hands, w, h):
         return sides
 
     body = pose.pose_landmarks[0]
+    fit = {(s, k): hand_fit(body, hands.hand_landmarks[k], s, w, h) for s in ARMS for k in range(n)}
+    theirs = {k for k in range(n) for o in others
+              if min(hand_fit(o, hands.hand_landmarks[k], s, w, h) for s in ARMS) < min(fit["l", k], fit["r", k])}
+    options = [k for k in range(n) if k not in theirs]
 
-    def gap(k, wrist):
-        a, b = hands.hand_landmarks[k][0], body[wrist]   # hand landmark 0 is the wrist
-        return math.hypot((a.x - b.x) * w, (a.y - b.y) * h)
-
-    if n == 1:
-        return {"l" if gap(0, LEFT_WRIST) < gap(0, RIGHT_WRIST) else "r": 0}
-    straight = gap(0, LEFT_WRIST) + gap(1, RIGHT_WRIST)
-    swapped = gap(1, LEFT_WRIST) + gap(0, RIGHT_WRIST)
-    return {"l": 0, "r": 1} if straight <= swapped else {"l": 1, "r": 0}
+    # best pairing: an arm with no hand costs HAND_REACH, so a far-away hand is never worth taking
+    best, best_cost = {}, 2 * HAND_REACH
+    for kl in [None] + options:
+        for kr in [None] + options:
+            if kl is not None and kl == kr:
+                continue
+            cost = sum(HAND_REACH if k is None else fit[s, k] for s, k in (("l", kl), ("r", kr)))
+            if cost < best_cost:
+                best, best_cost = {s: k for s, k in (("l", kl), ("r", kr)) if k is not None}, cost
+    return best
 
 
 def depth_to_meters(msg):
@@ -620,7 +653,8 @@ class WebUI:
     The browser plays the countdown beeps, driven by /status, so they come out of the laptop.
     """
 
-    def __init__(self, port):
+    def __init__(self, port, page=None):
+        self.page = page or WEB_PAGE   # live_gestures.py passes its own page
         self.cond = threading.Condition()
         self.jpg, self.seq = None, 0
         self.keys = []
@@ -659,7 +693,7 @@ class WebUI:
                     except (BrokenPipeError, ConnectionError, OSError):
                         pass
                 else:
-                    self.reply(WEB_PAGE.encode(), "text/html; charset=utf-8")
+                    self.reply(ui.page.encode(), "text/html; charset=utf-8")
 
             def do_POST(self):
                 if urlparse(self.path).path == "/key":
