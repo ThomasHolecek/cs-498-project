@@ -11,7 +11,7 @@ import os
 import time
 from collections import deque
 from datetime import datetime
-
+import inspect
 import cv2
 import numpy as np
 import pandas as pd
@@ -37,7 +37,7 @@ def main():
     if os.path.exists(args.model):
         model, ckpt = load_checkpoint(args.model)
         labels, window_s, seq_len = ckpt["labels"], ckpt["window_s"], ckpt["seq_len"]
-        mean, std = ckpt["mean"], ckpt["std"]
+        mean, std = ckpt["mean"],   ckpt["std"]
     else:
         print(f"no model at {args.model} - showing landmarks and built-in gestures only")
         model, labels, window_s, seq_len = None, [], 1.0, 0
@@ -61,6 +61,11 @@ def main():
     probs = np.zeros(len(labels))
     last_fired, last_fired_at = None, 0.0
     start = time.monotonic()
+
+    logger.info("logger test")
+    frame = inspect.currentframe()
+    frame_info = inspect.getframeinfo(frame)
+    logger.info(f"reached line {frame_info.filename}:{frame_info.lineno}")
     while True:
         ok, frame = cap.read()
         if not ok:
@@ -75,7 +80,16 @@ def main():
 
         command = None
         if model and len(buf) > 2 and ts - buf[0]["t_ms"] >= 0.9 * window_s * 1000:
+
+
+            logger.info(buf)
+            logger.info(pd.DataFrame(list(buf), columns=COLUMNS))
+            # where our current error is happening 
+            
             x = (clip_features(pd.DataFrame(list(buf), columns=COLUMNS), seq_len) - mean) / std
+
+            
+
             with torch.no_grad():
                 p = torch.softmax(model(torch.tensor(x[None], dtype=torch.float32)), 1)[0].numpy()
             probs = 0.5 * probs + 0.5 * p  # smooth over frames
