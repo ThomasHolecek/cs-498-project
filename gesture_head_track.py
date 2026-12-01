@@ -2,17 +2,21 @@
 gesture_head_track.py  -  the gesture classifier drives the head tracker
 
 One camera, one MediaPipe pass per frame (pose for up to 4 people + hands), then:
-    come_here  ->  lock the head onto the person who gestured       mode FOLLOW
-    stop       ->  stay locked, the head keeps tracking them        mode STOPPED
-    come_here  ->  (while STOPPED) resume                           mode FOLLOW
-    shoo       ->  release the lock, head back to center            mode IDLE
+    come_here  ->  lock the head onto the person who gestured       state FOLLOWING
+    stop       ->  stay locked, the head keeps tracking them        state STOPPED
+    come_here  ->  (while STOPPED) resume                           state FOLLOWING
+    shoo       ->  release the lock, head back to center            state NOT FOLLOWING
+STOPPED times out back to FOLLOWING after 8 s (gesture_common.STOP_TIMEOUT_S); another stop restarts it.
+Gestures are recognised at once, but the state changes at most once per gesture_common.MIN_STATE_S;
+a gesture that comes sooner waits and is applied when that time is up.
+(the transitions are gesture_common.next_state, shared with live_gestures.py)
 If the locked person is out of view for --lost-release seconds, the lock is released too.
 
 Whose gestures get read:
     no lock  ->  whoever is nearest the frame center (same pick as the 'l' key)
     locked   ->  only the locked person, so a bystander can't stop or shoo the robot
 
-Walking isn't wired in yet. `mode` is what the following policy will read.
+Walking isn't wired in yet. `state["mode"]` is what the following policy will read.
 
 Runs the same three ways as head_tracking/head_track.py:
   1. Laptop, no robot:
@@ -54,7 +58,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "head_tracking"))
 
 import head_track as ht  # noqa: E402
-from gesture_common import MODEL_DIR, clip_features, draw_landmarks, open_camera  # noqa: E402
+from gesture_common import (FOLLOWING, MODEL_DIR, NOT_FOLLOWING, STATE_COLORS, STOPPED, StateHold,  # noqa: E402
+                            clip_features, draw_landmarks, next_state, open_camera, state_text, stop_left)
 from gesture_model import load_checkpoint  # noqa: E402
 from record_gestures import COLUMNS, POSE_MODEL, Detector, assign_hands, make_row  # noqa: E402
 
@@ -173,14 +178,16 @@ def main():
     logger = logging.getLogger()
     logger.info("source %s, head %s, model %s", args.source, args.head, args.model)
 
-    state = {"mode": "IDLE"}
+    state = {"mode": NOT_FOLLOWING, "stopped_at": 0.0}   # stopped_at: when the last stop fired (stop timer)
+    hold = StateHold()   # recognise gestures at once, but don't flip the state back and forth
 
     def set_mode(new, why):
         if new != state["mode"]:
-            print(f"[mode] {state['mode']} -> {new}  ({why})")
-            logger.info("mode %s -> %s (%s)", state["mode"], new, why)
+            print(f"[state] {state['mode']} -> {new}  ({why})")
+            logger.info("state %s -> %s (%s)", state["mode"], new, why)
             state["mode"] = new
-        # TODO following: FOLLOW = walk to keep distance, STOPPED = stand still, IDLE = stand still
+            hold.changed(time.monotonic())
+        # TODO following: FOLLOWING = walk to keep distance, STOPPED / NOT FOLLOWING = stand still
 
     def send(pitch, yaw):
         try:
@@ -190,25 +197,26 @@ def main():
 
     def lock(person, why):
         tracker.lock_on(person)
-        set_mode("FOLLOW", why)
+        set_mode(FOLLOWING, why)
 
     def release(why):
         tracker.release()
         send(*tracker.center())
-        set_mode("IDLE", why)
+        set_mode(NOT_FOLLOWING, why)
         # TODO following: shoo = take a few steps back
 
-    def on_gesture(cmd, person):
-        mode = state["mode"]
-        if cmd == "come_here":
-            if not tracker.locked:
-                lock(person, "come_here")
-            elif mode == "STOPPED":
-                set_mode("FOLLOW", "come_here")
-        elif cmd == "stop" and tracker.locked:
-            set_mode("STOPPED", "stop")
-        elif cmd == "shoo" and tracker.locked:
-            release("shoo")
+    def on_gesture(cmd, person, now):
+        new = next_state(state["mode"], cmd)
+        if new == STOPPED and cmd == "stop":
+            state["stopped_at"] = now      # start / restart the stop timer
+        if new == state["mode"]:
+            return
+        if new == FOLLOWING and not tracker.locked:
+            lock(person, cmd)
+        elif new == NOT_FOLLOWING:
+            release(cmd)
+        else:
+            set_mode(new, cmd)
 
     def do(cmd, people):
         """Manual commands from a key or the browser page."""
@@ -303,7 +311,12 @@ def main():
                 if command != "stop":
                     buf.clear()            # don't re-detect the same motion
                     probs[:] = 0
-                on_gesture(command, reader)
+                hold.push(command)
+            apply = hold.pop(state["mode"], now)   # the command, once the state is allowed to change
+            if apply:
+                on_gesture(apply, reader, now)
+            if state["mode"] == STOPPED and stop_left(STOPPED, state["stopped_at"], now) <= 0:
+                set_mode(FOLLOWING, "stop timer ran out")
 
             # ---- view
             now2 = time.monotonic()
@@ -315,8 +328,9 @@ def main():
                 y = 60 + 24 * i
                 cv2.rectangle(frame, (110, y - 14), (110 + int(150 * probs[i]), y + 2), (0, 200, 0), -1)
                 cv2.putText(frame, lb, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-            cv2.putText(frame, state["mode"], (10, 60 + 24 * len(labels)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+            mode_txt = state_text(state["mode"], state["stopped_at"], now)
+            cv2.putText(frame, mode_txt, (10, 66 + 24 * len(labels)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.9, STATE_COLORS[state["mode"]], 2)
             if last_fired and now - last_fired_at < 1.0:
                 cv2.putText(frame, last_fired.upper(), (10, h - 40),
                             cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 255, 255), 3)
@@ -325,7 +339,7 @@ def main():
                 lock_txt = "LOCKED" if tracker.locked else "no lock"
                 if tracker.locked and target is None:
                     lock_txt = "LOCKED (lost)"
-                control.publish_frame(frame, f"{state['mode']}  {lock_txt}  yaw {math.degrees(tracker.yaw):+.1f}  "
+                control.publish_frame(frame, f"{mode_txt}  {lock_txt}  yaw {math.degrees(tracker.yaw):+.1f}  "
                                              f"pitch {math.degrees(tracker.pitch):+.1f}  {fps:.0f} fps  "
                                              f"{len(people)} people  last {last_fired or '-'}")
             if args.save:

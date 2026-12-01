@@ -36,6 +36,62 @@ HAND_CONNECTIONS = vision.HandLandmarksConnections.HAND_CONNECTIONS
 POSE_LINES = [(11, 12), (11, 13), (13, 15), (12, 14), (14, 16), (11, 23), (12, 24), (23, 24)]
 
 
+# ---------------------------------------------------------------- robot state
+# What the robot is doing, changed by each fired command (live_gestures.py, gesture_head_track.py):
+#   come_here -> FOLLOWING        (from any state; also resumes after stop)
+#   stop      -> STOPPED          (only while FOLLOWING / STOPPED: nothing to stop otherwise)
+#   shoo      -> NOT FOLLOWING
+# STOPPED only lasts STOP_TIMEOUT_S: then it goes back to FOLLOWING. Another stop restarts the timer
+# (holding the palm up re-fires stop every cooldown, so the timer counts from when the hand goes down).
+# Gestures are recognised immediately, but the state changes at most once per MIN_STATE_S (see StateHold).
+FOLLOWING, STOPPED, NOT_FOLLOWING = "FOLLOWING", "STOPPED", "NOT FOLLOWING"
+STATE_COLORS = {FOLLOWING: (0, 220, 0), STOPPED: (0, 0, 255), NOT_FOLLOWING: (160, 160, 160)}  # BGR
+MIN_STATE_S = 1.5
+STOP_TIMEOUT_S = 8.0
+
+
+def next_state(state, command):
+    if command == "come_here":
+        return FOLLOWING
+    if command == "stop" and state != NOT_FOLLOWING:
+        return STOPPED
+    if command == "shoo":
+        return NOT_FOLLOWING
+    return state
+
+
+def stop_left(state, stopped_at, now):
+    """Seconds left on the stop timer (0 once it has run out; only meaningful while STOPPED)."""
+    return max(0.0, STOP_TIMEOUT_S - (now - stopped_at)) if state == STOPPED else 0.0
+
+
+def state_text(state, stopped_at, now):
+    return f"{state} ({stop_left(state, stopped_at, now):.0f}s)" if state == STOPPED else state
+
+
+class StateHold:
+    """Commands are recognised straight away, but the state changes at most once per hold_s.
+    A command that would change the state sooner waits (the latest one wins) and is applied once
+    hold_s has passed since the last change. Commands that don't change the state go through at once."""
+
+    def __init__(self, hold_s=MIN_STATE_S):
+        self.hold_s, self.pending, self.changed_at = hold_s, None, -1e9
+
+    def push(self, command):
+        self.pending = command
+
+    def pop(self, state, now):
+        """The pending command if it may be applied now, else None."""
+        c = self.pending
+        if c is None or (next_state(state, c) != state and now - self.changed_at < self.hold_s):
+            return None
+        self.pending = None
+        return c
+
+    def changed(self, now):
+        self.changed_at = now
+
+
 # ---------------------------------------------------------------- trims
 # review_clips.py saves, per clip: {"start": frame, "end": frame, "reject": bool,
 # "label": new label (only if relabelled)} in data/trims/<session>.json.

@@ -22,7 +22,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-from gesture_common import HERE, MODEL_DIR, clip_features, draw_landmarks, open_camera
+from gesture_common import (FOLLOWING, HERE, MODEL_DIR, NOT_FOLLOWING, STATE_COLORS, STOPPED, StateHold,
+                            clip_features, draw_landmarks, next_state, open_camera, stop_left, state_text)
 from gesture_model import load_checkpoint
 from record_gestures import COLUMNS, Detector, WebUI, make_row, ros_frames
 
@@ -38,9 +39,10 @@ img{width:100%;max-width:960px;display:block;margin:0 auto}
 .row{display:flex;align-items:center;margin:5px 0}.row span{width:110px}
 .track{flex:1;background:#2a2a2a;height:18px;border-radius:4px;overflow:hidden}
 .fill{height:100%;background:#3a3;width:0}.pct{width:52px;text-align:right}
-#fired{height:34px;font-size:26px;color:#ff0}small{color:#888}</style>
+#fired{height:34px;font-size:26px;color:#ff0}small{color:#888}
+#state{font-size:30px;font-weight:700;margin-top:10px}</style>
 <img src="/stream.mjpg">
-<div id=big>-</div><div id=sub></div><div id=fired></div><div id=bars></div>
+<div id=state>-</div><div id=big>-</div><div id=sub></div><div id=fired></div><div id=bars></div>
 <small id=info></small>
 <script>
 const bars=document.getElementById("bars");let built=false;
@@ -48,6 +50,8 @@ function build(labels){bars.innerHTML="";for(const l of labels){const r=document
   r.innerHTML="<span>"+l+"</span><div class=track><div class=fill id=f_"+l+"></div></div><div class=pct id=p_"+l+">0%</div>";bars.appendChild(r);}built=true;}
 async function poll(){try{const s=await (await fetch("/status")).json();
   if(s.labels&&!built)build(s.labels);
+  const st=document.getElementById("state");st.textContent="robot: "+s.state_text;
+  st.style.color={"FOLLOWING":"#3d3","STOPPED":"#f33"}[s.state]||"#aaa";
   const g=document.getElementById("big");
   if(!s.model){g.textContent="no model";document.getElementById("sub").textContent="showing landmarks only - train one with train_gestures.py";}
   else{g.textContent=s.gesture.toUpperCase();g.style.color=s.firing?"#ff0":(s.gesture==="none"?"#888":"#6d6");
@@ -121,7 +125,19 @@ def main():
     buf = deque()
     probs = np.zeros(len(labels))
     last_fired, last_fired_at = None, 0.0
+    robot_state = NOT_FOLLOWING   # what the robot would be doing: FOLLOWING / STOPPED / NOT FOLLOWING
+    stopped_at = 0.0              # when the last stop fired (starts / restarts the stop timer)
+    hold = StateHold()            # recognise gestures at once, but don't flip the state back and forth
     start = time.monotonic()
+
+    def set_state(new, why, now):
+        nonlocal robot_state
+        if new != robot_state:
+            logger.info("state %s -> %s (%s)", robot_state, new, why)
+            print(f"[state] {robot_state} -> {new}  ({why})")
+            robot_state = new
+            hold.changed(now)
+
     for frame in frame_source(args):
         now = time.monotonic()
         ts = int((now - start) * 1000)
@@ -145,9 +161,17 @@ def main():
             logger.info("command %s (p=%.2f)", command, probs.max())
             print("command:", command)
             last_fired, last_fired_at = command, now
+            hold.push(command)
             if command != "stop":
                 buf.clear()  # don't re-detect the same motion
                 probs[:] = 0
+        apply = hold.pop(robot_state, now)   # the command, once the state is allowed to change
+        if apply:
+            set_state(next_state(robot_state, apply), apply, now)
+            if robot_state == STOPPED and apply == "stop":
+                stopped_at = now          # start / restart the stop timer
+        if robot_state == STOPPED and stop_left(robot_state, stopped_at, now) <= 0:
+            set_state(FOLLOWING, "stop timer ran out", now)
 
         disp = frame.copy()
         draw_landmarks(disp, pose, hands)
@@ -161,6 +185,8 @@ def main():
                    for s in ("l", "r") if f"{s}hand_gesture" in row]
         status = f"body {'OK' if pose.pose_landmarks else '--'}  " + ("  ".join(builtin) or "no hand")
         cv2.putText(disp, status, (10, 30 + 28 * len(labels)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
+        cv2.putText(disp, state_text(robot_state, stopped_at, now), (10, 66 + 28 * len(labels)), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
+                    STATE_COLORS[robot_state], 2)
         if now - last_fired_at < 1.0 and last_fired:
             cv2.putText(disp, last_fired.upper(), (10, disp.shape[0] - 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 255, 255), 4)
@@ -185,7 +211,8 @@ def main():
                 "gesture": labels[top] if model else "", "conf": float(probs[top]) if model else 0.0,
                 "firing": bool(model and labels[top] != "none" and probs[top] >= args.threshold),
                 "probs": {lb: float(probs[i]) for i, lb in enumerate(labels)},
-                "last_command": last_fired, "since_command": now - last_fired_at,
+                "last_command": last_fired, "since_command": now - last_fired_at, "state": robot_state,
+                "state_text": state_text(robot_state, stopped_at, now),
                 "fps": fps, "body": bool(pose.pose_landmarks), "hands": "  ".join(builtin),
             }
         else:
