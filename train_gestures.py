@@ -23,12 +23,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default=DATA_DIR, help="folder of session CSVs")
     ap.add_argument("--val-person", help="hold out this person for validation")
-    ap.add_argument("--epochs", type=int, default=150)
+    ap.add_argument("--epochs", type=int, default=80)
     ap.add_argument("--hidden", type=int, default=64)
     ap.add_argument("--crops", type=int, default=5, help="random 1 s crops per training clip")
     ap.add_argument("--min-detect", type=float, default=0.5,
                     help="skip clips where the body was found in less than this fraction of frames")
-    ap.add_argument("--out", default=os.path.join(MODEL_DIR, "gesture_gru.pt"))
+    ap.add_argument("--elbow", action="store_true", help="add elbow-angle features")
+    ap.add_argument("--palm", action="store_true", help="add MediaPipe open-palm flag (helps the stop gesture)")
+    ap.add_argument("--out",default=os.path.join(MODEL_DIR, "gesture_gru.pt"))
     args = ap.parse_args()
 
     rng = np.random.default_rng(0)
@@ -80,11 +82,11 @@ def main():
         # 1 s windows placed to cover as much of the (trimmed) gesture as possible
         lo, hi = crop_range(t0, t1, g["t_ms"].max(), WINDOW_S * 1000)
         if is_val:
-            X_va.append(clip_features(window(g, (lo + hi) / 2)))
+            X_va.append(clip_features(window(g, (lo + hi) / 2), elbow=args.elbow, palm=args.palm))
             y_va.append(y)
         else:
             for _ in range(args.crops):
-                X_tr.append(clip_features(window(g, rng.uniform(lo, hi))))
+                X_tr.append(clip_features(window(g, rng.uniform(lo, hi)), elbow=args.elbow, palm=args.palm))
                 y_tr.append(y)
     X_tr, X_va = np.stack(X_tr), np.stack(X_va)
     y_tr, y_va = np.array(y_tr), np.array(y_va)
@@ -136,7 +138,7 @@ def main():
     torch.save({
         "state_dict": best_state, "labels": labels, "hidden": args.hidden,
         "n_features": Xt.shape[-1], "seq_len": SEQ_LEN, "window_s": WINDOW_S,
-        "mean": mean, "std": std,
+        "mean": mean, "std": std, "elbow": args.elbow, "palm": args.palm,
     }, args.out)
     print("saved", args.out)
 

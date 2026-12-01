@@ -56,9 +56,10 @@ sys.path.insert(0, os.path.join(HERE, "head_tracking"))
 import head_track as ht  # noqa: E402
 from gesture_common import MODEL_DIR, clip_features, draw_landmarks, open_camera  # noqa: E402
 from gesture_model import load_checkpoint  # noqa: E402
-from record_gestures import COLUMNS, LEFT_WRIST, POSE_MODEL, RIGHT_WRIST, Detector, make_row  # noqa: E402
+from record_gestures import COLUMNS, POSE_MODEL, Detector, assign_hands, make_row  # noqa: E402
 
-MAX_PEOPLE = 4
+MAX_PEOPLE = 2     # enough to tell the locked person from a bystander. Measured on a laptop: 1 -> 2 costs ~30%
+                   # per frame (54 -> 71 ms), 2 -> 4 costs nothing more with 1-2 people in view
 COOLDOWN_S = 1.5   # don't fire the same command again within this time (same as live_gestures.py)
 STOP_GRACE_S = 1.0  # ignore "shoo" this long after "stop" fired: lowering the hand after stop reads as shoo
 MIN_BODY = 0.5      # classify only if the body is in at least half the window, like train_gestures --min-detect;
@@ -97,19 +98,13 @@ def to_person(lms):
     )
 
 
-def hands_of(person, hands, w, h):
-    """Only the hands whose wrist is within one shoulder width of this person's pose wrists,
-    so a bystander's hand is never read as theirs. (In the recorded data the hand wrist is
-    within 0.4 shoulder widths of the pose wrist 99% of the time.)"""
-    lms = person.landmarks
-    ls, rs = lms[ht.LEFT_SHOULDER], lms[ht.RIGHT_SHOULDER]
-    reach = max(20.0, math.hypot((ls.x - rs.x) * w, (ls.y - rs.y) * h))
-
-    def gap(k):
-        a = hands.hand_landmarks[k][0]   # hand landmark 0 is the wrist
-        return min(math.hypot((a.x - lms[j].x) * w, (a.y - lms[j].y) * h) for j in (LEFT_WRIST, RIGHT_WRIST))
-
-    keep = [k for k in range(len(hands.hand_landmarks)) if gap(k) < reach]
+def hands_of(person, people, hands, w, h):
+    """Only this person's hands (at most one per arm), so a bystander's hand is never read as theirs.
+    Each hand is matched to the person's elbow -> wrist, and a hand that fits someone else's arm
+    better is left to them (record_gestures.assign_hands)."""
+    others = [p.landmarks for p in people if p is not person]
+    sides = assign_hands(SimpleNamespace(pose_landmarks=[person.landmarks]), hands, w, h, others)
+    keep = sorted(sides.values())
     return SimpleNamespace(hand_landmarks=[hands.hand_landmarks[k] for k in keep],
                            handedness=[hands.handedness[k] for k in keep],
                            gestures=[hands.gestures[k] for k in keep] if hands.gestures else [])
@@ -148,6 +143,7 @@ def main():
     model, ckpt = load_checkpoint(args.model)
     labels, window_s, seq_len = ckpt["labels"], ckpt["window_s"], ckpt["seq_len"]
     mean, std = ckpt["mean"], ckpt["std"]
+    elbow, palm = ckpt.get("elbow", False), ckpt.get("palm", False)   # features the model was trained with
 
     # Frames. url/webcam use open_camera, which always hands back the NEWEST frame from a
     # stream; a stale backlog would make the head chase where you were a second ago.
@@ -274,7 +270,7 @@ def main():
                     probs[:] = 0
                 reader = cur
                 pose_cur = SimpleNamespace(pose_landmarks=[cur.landmarks])
-                hands_cur = hands if len(people) == 1 else hands_of(cur, hands, w, h)
+                hands_cur = hands_of(cur, people, hands, w, h)
             else:
                 pose_cur, hands_cur = NO_POSE, NO_HANDS
             buf.append(make_row({}, len(buf), ts, w, h, pose_cur, hands_cur))
@@ -286,7 +282,7 @@ def main():
             if body < MIN_BODY:
                 probs[:] = 0
             elif len(buf) > 2 and ts - buf[0]["t_ms"] >= 0.9 * window_s * 1000:
-                x = (clip_features(pd.DataFrame(list(buf), columns=COLUMNS), seq_len) - mean) / std
+                x = (clip_features(pd.DataFrame(list(buf), columns=COLUMNS), seq_len, elbow, palm) - mean) / std
                 with torch.no_grad():
                     p = torch.softmax(model(torch.tensor(x[None], dtype=torch.float32)), 1)[0].numpy()
                 probs = 0.5 * probs + 0.5 * p   # smooth over frames
