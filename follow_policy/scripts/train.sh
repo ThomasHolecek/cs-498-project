@@ -9,6 +9,7 @@
 #
 # Any other flag is passed on to Isaac Lab's own train script.
 # Results go to /workspace/follow_runs/logs/rsl_rl/k1_follow/<date_time>/
+# A replay video of the result is saved there too, with a copy at /workspace/latest_replay.mp4
 
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # the follow_policy folder
@@ -31,4 +32,19 @@ done
 export PYTHONPATH="$ROOT:${PYTHONPATH:-}"
 mkdir -p "$WORKSPACE/follow_runs"
 cd "$WORKSPACE/follow_runs"
-exec python "$GEN/train.py" --task K1-Follow-v0 --headless "$@"
+python "$GEN/train.py" --task K1-Follow-v0 --headless "$@"
+
+# After training, replay the newest policy and save a top-down video. This needs no
+# Isaac Sim, so it only takes about a minute. Set FOLLOW_NO_VIDEO=1 to skip it.
+if [ "${FOLLOW_NO_VIDEO:-0}" != "1" ]; then
+  python -c "import matplotlib" 2>/dev/null || python -m pip install -q matplotlib
+  if python "$ROOT/scripts/make_video.py"; then
+    NEWEST="$(ls -t "$WORKSPACE"/follow_runs/logs/rsl_rl/k1_follow/*/replay_*.mp4 "$WORKSPACE"/follow_runs/logs/rsl_rl/k1_follow/*/replay_*.gif 2>/dev/null | head -n 1)"
+    if [ -n "$NEWEST" ]; then
+      cp "$NEWEST" "$WORKSPACE/latest_replay.${NEWEST##*.}"
+      echo "Copy for download: $WORKSPACE/latest_replay.${NEWEST##*.}"
+    fi
+  else
+    echo "WARNING: the replay video failed. Training itself finished and is saved."
+  fi
+fi

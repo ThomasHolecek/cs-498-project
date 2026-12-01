@@ -66,6 +66,7 @@ class RewardsCfg:
 
     distance = RewTerm(func=mdp.distance_reward, weight=1.0, params={"width": 0.25})
     facing = RewTerm(func=mdp.face_target_reward, weight=0.5)
+    too_close = RewTerm(func=mdp.depth_penalty, weight=-5.0)
 
 
 @configclass

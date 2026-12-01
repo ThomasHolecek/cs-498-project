@@ -57,6 +57,17 @@ def face_target_reward(env,  wall:float = math.radians(30), width: float = math.
     score = torch.exp(-(error / width) ** 2)
     following = (sim.mode == FOLLOW).float()
     return score * following
+
+def depth_penalty(env, limit: float = 1.0)-> torch.Tensor:
+    "penalty for being too close to the target"
+    sim = env.follow_sim
+    distance = sim.distance
+    offset= torch.clamp(distance, min= limit)
+    depth = torch.abs(distance - offset)
+    penalty = depth**2
+    following = (sim.mode == FOLLOW).float()
+    return penalty * following
+
 # ---------------------------------------------------------------------------
 # WILL: your reward terms go below. Ideas from the plan, none of them written:
 #   - stay inside the band while in follow mode

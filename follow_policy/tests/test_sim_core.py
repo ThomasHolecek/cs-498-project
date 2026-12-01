@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from follow_task import mdp  # noqa: E402
 from follow_task.sim_core import FOLLOW, IDLE, SHOO, STOP, FollowSim, FollowSimCfg  # noqa: E402
-from local_env import LocalFollowEnv  # noqa: E402
+from follow_task.local_env import LocalFollowEnv  # noqa: E402
 
 
 def quiet_cfg(**kw):

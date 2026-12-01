@@ -1,8 +1,13 @@
 """local_env.py
 
-Runs the follow world without Isaac Sim, for quick checks on any computer.
+Runs the follow world without Isaac Sim. It is used to replay a trained policy
+for videos and numbers, and for quick checks on any computer.
+
 It follows the same order of operations as Isaac Lab's environment step and
 uses the same observation and reward functions.
+
+OBS_TERMS must list the same inputs, in the same order, as ``PolicyCfg`` in
+``env_cfg.py``. If you change the policy's inputs there, change them here too.
 """
 
 from __future__ import annotations
@@ -12,14 +17,16 @@ import types
 import torch
 from tensordict import TensorDict
 
-from follow_task import mdp
-from follow_task.sim_core import FollowSim, FollowSimCfg
+from . import mdp
+from .sim_core import FollowSim, FollowSimCfg
 
 OBS_TERMS = (mdp.distance, mdp.bearing, mdp.mode, mdp.last_command)
 
 
 class LocalFollowEnv:
-    def __init__(self, num_envs, rewards, cfg=None, device="cpu", policy_hz=10, episode_length_s=30.0, curriculum=None):
+    def __init__(
+        self, num_envs, rewards=(), cfg=None, device="cpu", policy_hz=10, episode_length_s=30.0, curriculum=None
+    ):
         self.cfg = cfg or FollowSimCfg()
         self.num_envs, self.device, self.num_actions = num_envs, device, 3
         self.follow_sim = FollowSim(self.cfg, num_envs, device)
@@ -43,7 +50,9 @@ class LocalFollowEnv:
             sim.step(command)
         self.episode_length_buf += 1
         time_outs = self.episode_length_buf >= self.max_episode_length
-        reward = sum(w * f(self) for f, w in self.rewards) * self.step_dt
+        reward = torch.zeros(self.num_envs, device=self.device)
+        for func, weight in self.rewards:
+            reward = reward + weight * func(self) * self.step_dt
         ids = time_outs.nonzero().flatten()
         if len(ids) > 0:
             if self.curriculum is not None:

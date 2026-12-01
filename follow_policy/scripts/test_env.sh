@@ -11,7 +11,7 @@ WORKSPACE="${WORKSPACE:-/workspace}"
 mkdir -p "$WORKSPACE/logs"
 OUT="$WORKSPACE/logs/test_env_$(date +%Y%m%d_%H%M%S).txt"
 
-bash "$HERE/train.sh" --num_envs 64 --max_iterations 3 > "$OUT" 2>&1
+FOLLOW_NO_VIDEO=1 bash "$HERE/train.sh" --num_envs 64 --max_iterations 3 > "$OUT" 2>&1
 STATUS=$?
 ITERS="$(grep -c 'Learning iteration' "$OUT" || true)"
 

@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 
 from follow_task import mdp  # noqa: E402
-from local_env import LocalFollowEnv  # noqa: E402
+from follow_task.local_env import LocalFollowEnv  # noqa: E402
 
 CFG = {
     "num_steps_per_env": 24,
