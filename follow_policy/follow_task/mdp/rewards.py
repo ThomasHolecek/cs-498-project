@@ -33,15 +33,10 @@ from numpy import exp
 
 import torch
 
+import math
+
 from ..sim_core import FOLLOW, IDLE, SHOO, STOP  # noqa: F401  (for Will's terms)
 
-
-def placeholder_distance(env) -> torch.Tensor:
-    """PLACEHOLDER, to be replaced. Negative distance from the middle of the band, in follow mode only."""
-    sim = env.follow_sim
-    middle = 0.5 * (sim.cfg.band[0] + sim.cfg.band[1])
-    following = (sim.mode == FOLLOW).float()
-    return -torch.abs(sim.distance - middle) * following
 
 def distance_reward(env, near: float = 1.0 , far: float = 1.3, width: float = 0.25)-> torch.Tensor:
     "Reward for being in the correct distance range"
@@ -53,6 +48,15 @@ def distance_reward(env, near: float = 1.0 , far: float = 1.3, width: float = 0.
     following = (sim.mode == FOLLOW).float()
     return score * following
 
+def face_target_reward(env,  wall:float = math.radians(30), width: float = math.radians(30))-> torch.Tensor:
+    "Reward for facing the Target(person)"
+    sim = env.follow_sim
+    bearing = torch.abs(sim.bearing)
+    cut_off = torch.clamp(bearing, min=0.0, max=wall)
+    error = torch.abs(bearing - cut_off)
+    score = torch.exp(-(error / width) ** 2)
+    following = (sim.mode == FOLLOW).float()
+    return score * following
 # ---------------------------------------------------------------------------
 # WILL: your reward terms go below. Ideas from the plan, none of them written:
 #   - stay inside the band while in follow mode

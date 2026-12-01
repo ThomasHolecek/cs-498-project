@@ -64,7 +64,8 @@ class ObservationsCfg:
 class RewardsCfg:
     """WILL: list your reward terms here, each with a weight."""
 
-    placeholder_distance = RewTerm(func=mdp.placeholder_distance, weight=1.0)
+    distance = RewTerm(func=mdp.distance_reward, weight=1.0, params={"width": 0.25})
+    facing = RewTerm(func=mdp.face_target_reward, weight=0.5)
 
 
 @configclass
