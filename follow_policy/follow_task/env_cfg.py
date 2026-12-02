@@ -69,6 +69,8 @@ class RewardsCfg:
     too_close = RewTerm(func=mdp.depth_penalty, weight=-5.0)
     stand_still = RewTerm(func=mdp.stand_still_penalty, weight= -3.0)
     smoothness = RewTerm(func=mdp.smoothness_penalty, weight=-0.05)
+    movement = RewTerm(func=mdp.movement_penalty, weight=<your weight>)
+
 
 
 @configclass

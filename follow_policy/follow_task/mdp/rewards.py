@@ -85,6 +85,15 @@ def smoothness_penalty(env)-> torch.Tensor:
     penalty = (jump**2).sum(dim=1)
     following = (env.follow_sim.mode == FOLLOW).float()
     return penalty * following
+
+def movement_penalty(env)-> torch.Tensor:
+    "penalty for moving when in Following mode"
+    sim = env.follow_sim
+    commanded_vel = sim.command
+    relative_vel = commanded_vel / sim.command_caps
+    penalty = (relative_vel**2).sum(dim=1)
+    following = (sim.mode == FOLLOW).float()
+    return penalty * following
 # ---------------------------------------------------------------------------
 # WILL: your reward terms go below. Ideas from the plan, none of them written:
 #   - stay inside the band while in follow mode
