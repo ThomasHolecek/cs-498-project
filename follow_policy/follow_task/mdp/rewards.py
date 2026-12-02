@@ -35,7 +35,7 @@ import torch
 
 import math
 
-from ..sim_core import FOLLOW, IDLE, SHOO, STOP  # noqa: F401  (for Will's terms)
+from ..sim_core import FOLLOW, IDLE, STOP  # noqa: F401  (for Will's terms)
 
 
 def distance_reward(env, near: float = 1.0 , far: float = 1.3, width: float = 0.25)-> torch.Tensor:
