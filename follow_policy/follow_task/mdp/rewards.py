@@ -77,7 +77,14 @@ def stand_still_penalty(env)-> torch.Tensor:
     stopidle = (sim.mode != FOLLOW).float()
     return penalty * stopidle
     
-
+def smoothness_penalty(env)-> torch.Tensor:
+    "penalty for changing the command too quickly"
+    curr_action = env.action_manager.action
+    prev_action = env.action_manager.prev_action
+    jump = curr_action - prev_action
+    penalty = (jump**2).sum(dim=1)
+    following = (env.follow_sim.mode == FOLLOW).float()
+    return penalty * following
 # ---------------------------------------------------------------------------
 # WILL: your reward terms go below. Ideas from the plan, none of them written:
 #   - stay inside the band while in follow mode

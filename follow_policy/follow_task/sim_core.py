@@ -9,6 +9,7 @@ Every environment holds one robot and one person on flat ground.
 * The person walks a random path and makes gestures on a random schedule.
 * A small state machine turns gestures into a mode: idle, follow, stop.
   A "shoo" gesture releases the lock, so the mode goes back to idle and the robot stops.
+* Stop rule: in idle and stop the command is forced to zero. The policy only drives in follow.
 
 Nothing in this file needs Isaac Sim, so it can be tested on any computer.
 Isaac Lab wraps it in ``actions.py``.
@@ -87,6 +88,9 @@ class FollowSimCfg:
     and the robot is expected to stop where it stands. It never backs away."""
     prob_keep_walking_on_stop: float = 0.5
     """Chance that the person keeps walking after showing stop."""
+    stop_rule: bool = True
+    """Hard rule: outside follow mode the command is forced to zero, whatever the policy outputs.
+    The robot runs the same rule, so stopping never depends on what the policy learned."""
 
     # --- the person
     start_bearing: float = 0.6
@@ -294,6 +298,9 @@ class FollowSim:
         Args:
             command: velocity command per environment: forward m/s, left m/s, turn rad/s.
         """
+        if self.cfg.stop_rule:
+            # idle and stop: total shut off on every axis
+            command = command * (self.mode == FOLLOW).unsqueeze(1)
         self.command.copy_(command)
         self._step_robot(command)
         self._step_gestures()
