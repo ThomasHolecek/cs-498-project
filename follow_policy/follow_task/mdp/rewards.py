@@ -73,7 +73,7 @@ def stand_still_penalty(env)-> torch.Tensor:
     sim = env.follow_sim
     commanded_vel = sim.command
     relative_vel = commanded_vel / sim.command_caps
-    penalty = (relative_vel**2).sum(dim=1)
+    penalty = (torch.abs(relative_vel)).sum(dim=1)
     stopidle = (sim.mode != FOLLOW).float()
     return penalty * stopidle
     
