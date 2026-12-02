@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from follow_task.local_env import LocalFollowEnv  # noqa: E402
 from follow_task.sim_core import FOLLOW, MODE_NAMES, FollowSimCfg  # noqa: E402
 
-MODE_COLORS = {"idle": "#7f7f7f", "follow": "#2ca02c", "stop": "#d62728", "shoo": "#9467bd"}
+MODE_COLORS = {"idle": "#7f7f7f", "follow": "#2ca02c", "stop": "#d62728"}
 PANELS = 4  # robots shown in the video
 VIEW = 2.6  # metres from the centre of each panel to its edge
 

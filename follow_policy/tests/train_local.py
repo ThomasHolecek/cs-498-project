@@ -19,6 +19,14 @@ from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 
 from follow_task import mdp  # noqa: E402
 from follow_task.local_env import LocalFollowEnv  # noqa: E402
+from follow_task.sim_core import FOLLOW as _FOLLOW  # noqa: E402
+
+
+def _test_reward(env):
+    """A simple reward used only by these checks, so they do not depend on rewards.py."""
+    sim = env.follow_sim
+    return -torch.abs(sim.distance - 1.25) * (sim.mode == _FOLLOW).float()
+
 
 CFG = {
     "num_steps_per_env": 24,
@@ -68,7 +76,7 @@ def band_fraction(env, policy, steps=300):
 def main():
     iterations = int(sys.argv[1]) if len(sys.argv) > 1 else 150
     torch.manual_seed(0)
-    env = LocalFollowEnv(1024, rewards=[(mdp.placeholder_distance, 1.0)])
+    env = LocalFollowEnv(1024, rewards=[(_test_reward, 1.0)])
     runner = OnPolicyRunner(env, CFG, log_dir=tempfile.mkdtemp(), device="cpu")
     still = lambda obs: torch.zeros(env.num_envs, 3)  # noqa: E731
     before = band_fraction(env, still)

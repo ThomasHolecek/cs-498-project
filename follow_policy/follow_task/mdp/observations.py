@@ -25,7 +25,7 @@ def bearing(env) -> torch.Tensor:
 
 
 def mode(env) -> torch.Tensor:
-    """The gesture state as four numbers, one of which is 1: idle, follow, stop, shoo. Shape (num_envs, 4)."""
+    """The gesture state as three numbers, one of which is 1: idle, follow, stop. Shape (num_envs, 3)."""
     return F.one_hot(env.follow_sim.mode, NUM_MODES).float()
 
 

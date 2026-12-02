@@ -10,8 +10,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from follow_task import mdp  # noqa: E402
-from follow_task.sim_core import FOLLOW, IDLE, SHOO, STOP, FollowSim, FollowSimCfg  # noqa: E402
+from follow_task.sim_core import FOLLOW, IDLE, STOP, FollowSim, FollowSimCfg  # noqa: E402
 from follow_task.local_env import LocalFollowEnv  # noqa: E402
+from follow_task.sim_core import FOLLOW as _FOLLOW  # noqa: E402
+
+
+def _test_reward(env):
+    """A simple reward used only by these checks, so they do not depend on rewards.py."""
+    sim = env.follow_sim
+    return -torch.abs(sim.distance - 1.25) * (sim.mode == _FOLLOW).float()
 
 
 def quiet_cfg(**kw):
@@ -36,9 +43,9 @@ def test_starts_idle_then_come_here_locks_on():
     for _ in range(int(4.0 / sim.cfg.dt)):  # first gesture by 2.0 s, mode change by 3.5 s
         sim.step(zero)
     assert (sim.mode != IDLE).any()
-    assert ((sim.mode == FOLLOW) | (sim.mode == STOP) | (sim.mode == SHOO) | (sim.mode == IDLE)).all()
-    # nobody can reach stop or shoo without passing through follow first
-    assert sim.ep_follow_steps[sim.mode != IDLE].gt(0).all()
+    assert ((sim.mode == FOLLOW) | (sim.mode == STOP) | (sim.mode == IDLE)).all()
+    # nobody can reach stop without passing through follow first
+    assert sim.ep_follow_steps[sim.mode == STOP].gt(0).all()
 
 
 def test_start_distance_and_bearing_match_level():
@@ -103,17 +110,23 @@ def test_action_scaling_respects_caps():
     assert torch.allclose(out[2], torch.tensor([0.5 * c.max_forward, 0.0, -0.5 * c.max_yaw_rate]))
 
 
-def test_shoo_ends_in_idle_after_backing_off():
+def test_shoo_releases_straight_to_idle():
+    """Shoo unlocks the robot. The mode goes follow -> idle with no back-up phase, and only 3 modes exist."""
     torch.manual_seed(1)
-    sim = FollowSim(quiet_cfg(prob_shoo=1.0, first_gesture_time=(0.1, 0.1), gesture_delay=(0.1, 0.1)), 64)
-    back = torch.tensor([[-0.3, 0.0, 0.0]]).repeat(64, 1)
-    seen_shoo = torch.zeros(64, dtype=torch.bool)
-    back_to_idle = torch.zeros(64, dtype=torch.bool)
+    cfg = quiet_cfg(prob_shoo=1.0, first_gesture_time=(0.1, 0.1), gesture_delay=(0.1, 0.1))
+    sim = FollowSim(cfg, 64)
+    zero = torch.zeros(64, 3)
+    followed = torch.zeros(64, dtype=torch.bool)
+    released = torch.zeros(64, dtype=torch.bool)
+    start = sim.robot_pos.clone()
     for _ in range(int(29.0 / sim.cfg.dt)):
-        sim.step(back)
-        back_to_idle |= seen_shoo & (sim.mode == IDLE)
-        seen_shoo |= sim.mode == SHOO
-    assert seen_shoo.all() and back_to_idle.all()
+        sim.step(zero)
+        assert sim.mode.max() <= STOP  # there is no fourth mode
+        released |= followed & (sim.mode == IDLE)
+        followed |= sim.mode == FOLLOW
+    assert followed.all() and released.all()
+    assert not (sim.mode == STOP).any()  # with shoo certain, stop is never reached
+    assert torch.equal(sim.robot_pos, start)  # nothing in the world moves the robot on shoo
 
 
 def test_partial_reset_only_touches_given_envs():
@@ -129,9 +142,9 @@ def test_partial_reset_only_touches_given_envs():
 
 
 def test_observation_shapes_and_finite_values():
-    env = LocalFollowEnv(32, rewards=[(mdp.placeholder_distance, 1.0)])
+    env = LocalFollowEnv(32, rewards=[(_test_reward, 1.0)])
     obs = env.get_observations()["policy"]
-    assert obs.shape == (32, 9)
+    assert obs.shape == (32, 8)
     for _ in range(700):  # more than two full episodes
         obs, rew, done, _ = env.step(torch.rand(32, 3) * 2 - 1)
         assert torch.isfinite(obs["policy"]).all() and torch.isfinite(rew).all()

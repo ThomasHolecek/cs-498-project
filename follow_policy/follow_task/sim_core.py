@@ -7,7 +7,8 @@ Every environment holds one robot and one person on flat ground.
 * The robot is a "sliding dot". It moves at the commanded velocity, after a
   delay and with some lag, so it reacts like a walking robot would.
 * The person walks a random path and makes gestures on a random schedule.
-* A small state machine turns gestures into a mode: idle, follow, stop, shoo.
+* A small state machine turns gestures into a mode: idle, follow, stop.
+  A "shoo" gesture releases the lock, so the mode goes back to idle and the robot stops.
 
 Nothing in this file needs Isaac Sim, so it can be tested on any computer.
 Isaac Lab wraps it in ``actions.py``.
@@ -28,9 +29,9 @@ from dataclasses import dataclass, field
 import torch
 
 # Modes set by the gesture state machine.
-IDLE, FOLLOW, STOP, SHOO = 0, 1, 2, 3
-MODE_NAMES = ("idle", "follow", "stop", "shoo")
-NUM_MODES = 4
+IDLE, FOLLOW, STOP = 0, 1, 2
+MODE_NAMES = ("idle", "follow", "stop")
+NUM_MODES = 3
 
 
 @dataclass
@@ -75,10 +76,6 @@ class FollowSimCfg:
     # --- the task
     band: tuple[float, float] = (1.0, 1.5)
     """Target distance from the person, in metres."""
-    shoo_backoff: float = 1.0
-    """How far the robot should back away on shoo, in metres."""
-    shoo_timeout: float = 6.0
-    """Shoo ends after this many seconds even if the robot did not back away."""
 
     # --- gestures
     first_gesture_time: tuple[float, float] = (0.5, 2.0)
@@ -86,7 +83,8 @@ class FollowSimCfg:
     gesture_delay: tuple[float, float] = (0.5, 1.5)
     """Seconds from a gesture to the mode change (the classifier's window)."""
     prob_shoo: float = 0.3
-    """When a gesture could be shoo, the chance that it is."""
+    """When a gesture could be shoo, the chance that it is. Shoo releases the lock: the mode goes to idle
+    and the robot is expected to stop where it stands. It never backs away."""
     prob_keep_walking_on_stop: float = 0.5
     """Chance that the person keeps walking after showing stop."""
 
@@ -101,7 +99,7 @@ class FollowSimCfg:
     view_limit: float = math.radians(90.0)
     """In follow mode, the person is lost when they are farther than this to either side of the
     robot's body, in radians. It stands for the head's turning range plus the camera's width.
-    There is no moving head in the sim. In idle, stop and shoo the person always counts as seen."""
+    There is no moving head in the sim. In idle and stop the person always counts as seen."""
 
     # --- sensor noise
     distance_noise: float = 0.03
@@ -170,7 +168,6 @@ class FollowSim:
         self._pending_mode = torch.full((n,), -1, dtype=torch.long, device=d)
         self._pending_timer = z()
         self._gesture_timer = z()
-        self._shoo_start_distance = z()
 
         # what the sensors report (noisy, sometimes stale)
         self.measured_distance = z()
@@ -274,7 +271,6 @@ class FollowSim:
         self._pending_mode[env_ids] = -1
         self._pending_timer[env_ids] = 0.0
         self._gesture_timer[env_ids] = _uniform(m, *c.first_gesture_time, d)
-        self._shoo_start_distance[env_ids] = 0.0
 
         self.ep_steps[env_ids] = 0.0
         self.ep_follow_steps[env_ids] = 0.0
@@ -329,11 +325,12 @@ class FollowSim:
 
         # 1. the person makes a gesture when the timer runs out
         self._gesture_timer -= dt
-        gesture_now = (self._gesture_timer <= 0) & (self._pending_mode < 0) & (self.mode != SHOO)
+        gesture_now = (self._gesture_timer <= 0) & (self._pending_mode < 0)
         if gesture_now.any():
             shoo = torch.rand(n, device=d) < c.prob_shoo
-            from_follow = torch.where(shoo, SHOO, STOP)
-            from_stop = torch.where(shoo, SHOO, FOLLOW)
+            # shoo releases the lock, so it leads straight to idle
+            from_follow = torch.where(shoo, IDLE, STOP)
+            from_stop = torch.where(shoo, IDLE, FOLLOW)
             new_mode = torch.where(self.mode == IDLE, FOLLOW, torch.where(self.mode == FOLLOW, from_follow, from_stop))
             self._pending_mode.copy_(torch.where(gesture_now, new_mode, self._pending_mode))
             self._pending_timer.copy_(torch.where(gesture_now, _uniform(n, *c.gesture_delay, d), self._pending_timer))
@@ -344,21 +341,14 @@ class FollowSim:
         if switch.any():
             self.mode.copy_(torch.where(switch, self._pending_mode, self.mode))
             self.time_in_mode.copy_(torch.where(switch, torch.zeros_like(self.time_in_mode), self.time_in_mode))
-            self._gesture_timer.copy_(torch.where(switch, _uniform(n, p[:, 5], p[:, 6], d), self._gesture_timer))
-            self._shoo_start_distance.copy_(torch.where(switch, self.distance, self._shoo_start_distance))
+            # after a release the next "come here" comes soon. Otherwise wait for the level's gesture interval.
+            next_gesture = torch.where(
+                self._pending_mode == IDLE, _uniform(n, *c.first_gesture_time, d), _uniform(n, p[:, 5], p[:, 6], d)
+            )
+            self._gesture_timer.copy_(torch.where(switch, next_gesture, self._gesture_timer))
             keep_walking = torch.rand(n, device=d) < c.prob_keep_walking_on_stop
             self._person_walks_on_stop.copy_(torch.where(switch, keep_walking, self._person_walks_on_stop))
             self._pending_mode.copy_(torch.where(switch, torch.full_like(self._pending_mode, -1), self._pending_mode))
-
-        # 3. shoo ends once the robot has backed away, or after a time limit. Then the robot is idle.
-        backed_off = self.distance - self._shoo_start_distance >= c.shoo_backoff
-        shoo_done = (self.mode == SHOO) & (backed_off | (self.time_in_mode >= c.shoo_timeout))
-        if shoo_done.any():
-            self.mode.copy_(torch.where(shoo_done, torch.full_like(self.mode, IDLE), self.mode))
-            self.time_in_mode.copy_(torch.where(shoo_done, torch.zeros_like(self.time_in_mode), self.time_in_mode))
-            self._gesture_timer.copy_(
-                torch.where(shoo_done, _uniform(n, *c.first_gesture_time, d), self._gesture_timer)
-            )
 
     def _step_person(self) -> None:
         c, dt, d, n = self.cfg, self.cfg.dt, self.device, self.num_envs
