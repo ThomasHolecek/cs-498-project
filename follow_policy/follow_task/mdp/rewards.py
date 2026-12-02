@@ -68,6 +68,16 @@ def depth_penalty(env, limit: float = 1.0)-> torch.Tensor:
     following = (sim.mode == FOLLOW).float()
     return penalty * following
 
+def stand_still_penalty(env)-> torch.Tensor:
+    "penalty for moving when in stop or idle mode"
+    sim = env.follow_sim
+    commanded_vel = sim.command
+    relative_vel = commanded_vel / sim.command_caps
+    penalty = (relative_vel**2).sum(dim=1)
+    stopidle = (sim.mode != FOLLOW).float()
+    return penalty * stopidle
+    
+
 # ---------------------------------------------------------------------------
 # WILL: your reward terms go below. Ideas from the plan, none of them written:
 #   - stay inside the band while in follow mode
