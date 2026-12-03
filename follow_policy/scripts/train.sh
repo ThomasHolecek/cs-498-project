@@ -32,14 +32,30 @@ done
 export PYTHONPATH="$ROOT:${PYTHONPATH:-}"
 mkdir -p "$WORKSPACE/follow_runs"
 cd "$WORKSPACE/follow_runs"
-python "$GEN/train.py" --task K1-Follow-v0 --headless "$@"
+RUNS="$WORKSPACE/follow_runs/logs/rsl_rl/k1_follow"
+STAMP="$(mktemp)"                      # anything newer than this file was made by this run
+python "$GEN/train.py" --task K1-Follow-v0 --headless "$@" || true
+
+# Isaac Sim often exits quietly after an error, so check that this run really saved a policy.
+NEW_MODEL="$(find "$RUNS" -name 'model_*.pt' -newer "$STAMP" 2>/dev/null | head -n 1 || true)"
+rm -f "$STAMP"
+if [ -z "$NEW_MODEL" ]; then
+  echo
+  echo "=================================================================="
+  echo "TRAINING FAILED. No new policy was saved, so there is nothing to replay."
+  echo "Look for the error above. It is usually a typo in rewards.py or env_cfg.py:"
+  echo "    grep -n -B 2 -A 12 'Traceback\|Error' <your log file> | head -60"
+  echo "=================================================================="
+  exit 1
+fi
 
 # After training, replay the newest policy and save a top-down video. This needs no
 # Isaac Sim, so it only takes about a minute. Set FOLLOW_NO_VIDEO=1 to skip it.
 if [ "${FOLLOW_NO_VIDEO:-0}" != "1" ]; then
   python -c "import matplotlib" 2>/dev/null || python -m pip install -q matplotlib
   if python "$ROOT/scripts/make_video.py"; then
-    NEWEST="$(ls -t "$WORKSPACE"/follow_runs/logs/rsl_rl/k1_follow/*/replay_*.mp4 "$WORKSPACE"/follow_runs/logs/rsl_rl/k1_follow/*/replay_*.gif 2>/dev/null | head -n 1)"
+    # newest replay, mp4 or gif. (find does not fail when one of the two kinds is missing, ls did.)
+    NEWEST="$(find "$RUNS" \( -name 'replay_*.mp4' -o -name 'replay_*.gif' \) -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2- || true)"
     if [ -n "$NEWEST" ]; then
       cp "$NEWEST" "$WORKSPACE/latest_replay.${NEWEST##*.}"
       echo "Copy for download: $WORKSPACE/latest_replay.${NEWEST##*.}"

@@ -30,6 +30,7 @@ def quiet_cfg(**kw):
         distance_noise=0.0,
         bearing_noise=0.0,
         dropout_prob=0.0,
+        stop_rule=False,  # most checks drive the body directly, in any mode
     )
     base.update(kw)
     return FollowSimCfg(**base)
@@ -217,3 +218,35 @@ def test_view_limit_freezes_readings_in_follow_mode_only():
     sim.step(zero)
     assert sim.person_visible.all()
     assert torch.allclose(sim.measured_bearing, torch.full((4,), math.radians(170.0)), atol=5e-3)
+
+
+def test_stop_rule_zeroes_the_command_outside_follow():
+    cfg = quiet_cfg(stop_rule=True)
+    sim = FollowSim(cfg, 6)
+    full = torch.tensor([[0.5, 0.2, 1.0]]).repeat(6, 1)
+    sim.mode[:2] = IDLE
+    sim.mode[2:4] = FOLLOW
+    sim.mode[4:] = STOP
+    sim._gesture_timer[:] = 1e6  # no gestures during the check
+    for _ in range(100):
+        sim.step(full)
+    follow, other = slice(2, 4), [0, 1, 4, 5]
+    assert torch.allclose(sim.command[follow], full[follow])
+    assert (sim.command[other] == 0).all()
+    assert (sim.robot_vel[other].abs() < 1e-6).all() and (sim.robot_pos[other].abs() < 1e-6).all()
+    assert (sim.robot_vel[follow, 0] > 0.3).all()
+
+    # a robot already moving slows down through the body's lag, it does not freeze in one step
+    sim.mode[2:4] = STOP
+    sim.step(full)
+    assert (sim.robot_vel[follow, 0] > 0.2).all()
+    for _ in range(200):
+        sim.step(full)
+    assert (sim.robot_vel[follow].abs() < 0.01).all()
+
+    # with the rule off, the policy drives in every mode
+    sim2 = FollowSim(quiet_cfg(stop_rule=False), 2)
+    sim2.mode[:] = STOP
+    sim2._gesture_timer[:] = 1e6
+    sim2.step(full[:2])
+    assert torch.allclose(sim2.command, full[:2])

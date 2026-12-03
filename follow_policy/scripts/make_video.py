@@ -50,7 +50,7 @@ def load_policy(run: str, checkpoint: str, env, device: str):
     with open(os.path.join(run, "params", "agent.yaml")) as f:
         agent_cfg = yaml.unsafe_load(f)  # our own file, written by Isaac Lab during training
     runner = OnPolicyRunner(env, agent_cfg, log_dir=None, device=device)
-    runner.load(checkpoint)
+    runner.load(checkpoint, map_location=device)
     return runner.get_inference_policy(device=device)
 
 

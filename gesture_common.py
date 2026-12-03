@@ -41,13 +41,14 @@ POSE_LINES = [(11, 12), (11, 13), (13, 15), (12, 14), (14, 16), (11, 23), (12, 2
 #   come_here -> FOLLOWING        (from any state; also resumes after stop)
 #   stop      -> STOPPED          (only while FOLLOWING / STOPPED: nothing to stop otherwise)
 #   shoo      -> NOT FOLLOWING
-# STOPPED only lasts STOP_TIMEOUT_S: then it goes back to FOLLOWING. Another stop restarts the timer
-# (holding the palm up re-fires stop every cooldown, so the timer counts from when the hand goes down).
+# STOPPED stays STOPPED until a come_here (resume) or a shoo (release). It does NOT time out:
+# a stopped robot must not start walking again by itself. (Changed 2 Dec 2026 at Will's request.
+# It used to go back to FOLLOWING after 8 s. To get that back, set STOP_TIMEOUT_S = 8.0.)
 # Gestures are recognised immediately, but the state changes at most once per MIN_STATE_S (see StateHold).
 FOLLOWING, STOPPED, NOT_FOLLOWING = "FOLLOWING", "STOPPED", "NOT FOLLOWING"
 STATE_COLORS = {FOLLOWING: (0, 220, 0), STOPPED: (0, 0, 255), NOT_FOLLOWING: (160, 160, 160)}  # BGR
 MIN_STATE_S = 1.5
-STOP_TIMEOUT_S = 8.0
+STOP_TIMEOUT_S = None   # seconds, or None = never time out
 
 
 def next_state(state, command):
@@ -61,12 +62,19 @@ def next_state(state, command):
 
 
 def stop_left(state, stopped_at, now):
-    """Seconds left on the stop timer (0 once it has run out; only meaningful while STOPPED)."""
-    return max(0.0, STOP_TIMEOUT_S - (now - stopped_at)) if state == STOPPED else 0.0
+    """Seconds left on the stop timer (0 once it has run out; only meaningful while STOPPED).
+    With no timeout (STOP_TIMEOUT_S = None) this is infinite, so STOPPED never runs out."""
+    if state != STOPPED:
+        return 0.0
+    if STOP_TIMEOUT_S is None:
+        return float("inf")
+    return max(0.0, STOP_TIMEOUT_S - (now - stopped_at))
 
 
 def state_text(state, stopped_at, now):
-    return f"{state} ({stop_left(state, stopped_at, now):.0f}s)" if state == STOPPED else state
+    if state == STOPPED and STOP_TIMEOUT_S is not None:
+        return f"{state} ({stop_left(state, stopped_at, now):.0f}s)"
+    return state
 
 
 class StateHold:

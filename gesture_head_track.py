@@ -6,7 +6,7 @@ One camera, one MediaPipe pass per frame (pose for up to 4 people + hands), then
     stop       ->  stay locked, the head keeps tracking them        state STOPPED
     come_here  ->  (while STOPPED) resume                           state FOLLOWING
     shoo       ->  release the lock, head back to center            state NOT FOLLOWING
-STOPPED times out back to FOLLOWING after 8 s (gesture_common.STOP_TIMEOUT_S); another stop restarts it.
+STOPPED stays STOPPED until come_here or shoo. It does not time out (gesture_common.STOP_TIMEOUT_S = None).
 Gestures are recognised at once, but the state changes at most once per gesture_common.MIN_STATE_S;
 a gesture that comes sooner waits and is applied when that time is up.
 (the transitions are gesture_common.next_state, shared with live_gestures.py)
@@ -16,7 +16,18 @@ Whose gestures get read:
     no lock  ->  whoever is nearest the frame center (same pick as the 'l' key)
     locked   ->  only the locked person, so a bystander can't stop or shoo the robot
 
-Walking isn't wired in yet. `state["mode"]` is what the following policy will read.
+Walking: add --follow to walk after the locked person with the trained following policy
+(follow_policy/deploy/follow_runner.py). It is off by default, so without it nothing here changed.
+    FOLLOWING      the policy drives: keep about 1.0 to 1.3 m from the person
+    STOPPED        stand still (the head keeps tracking)
+    NOT FOLLOWING  stand still
+  No robot, just print the walking commands:
+       python gesture_head_track.py --source webcam --head print --follow print
+  The Mac path. On the robot (the robot must already be in walking mode):
+       python3 head_tracking/k1_head_server.py --iface <iface> --walk
+       python3 k1_depth_server.py --depth-topic <depth topic>        (optional, see that file)
+     then on the laptop add:   --follow http --say http [--depth-url http://<robot-ip>:8083]
+  On the robot, headless:      --head booster --follow booster --say booster
 
 Runs the same three ways as head_tracking/head_track.py:
   1. Laptop, no robot:
@@ -62,6 +73,9 @@ from gesture_common import (FOLLOWING, MODEL_DIR, NOT_FOLLOWING, STATE_COLORS, S
                             clip_features, draw_landmarks, next_state, open_camera, state_text, stop_left)
 from gesture_model import load_checkpoint  # noqa: E402
 from record_gestures import COLUMNS, POSE_MODEL, Detector, assign_hands, make_row  # noqa: E402
+
+sys.path.insert(0, os.path.join(HERE, "follow_policy", "deploy"))
+import follow_runner  # noqa: E402  (the following policy: numpy only)
 
 MAX_PEOPLE = 2     # enough to tell the locked person from a bystander. Measured on a laptop: 1 -> 2 costs ~30%
                    # per frame (54 -> 71 ms), 2 -> 4 costs nothing more with 1-2 people in view
@@ -139,6 +153,7 @@ def main():
     ap.add_argument("--no-control", action="store_true", help="disable the HTTP control/view server")
     ap.add_argument("--control-port", type=int, default=8082)
     ap.add_argument("--save", action="store_true", help="save the annotated view to run_logs/*.mp4")
+    follow_runner.add_arguments(ap)   # --follow, --walk-url, --depth-url, --say ...
     args = ap.parse_args()
     args.model = os.path.abspath(args.model)
     os.chdir(HERE)   # Detector loads the .task models from this folder
@@ -166,6 +181,7 @@ def main():
     else:
         head = ht.HttpHead(args.head_url)
 
+    follow = follow_runner.FollowHook(args, head)   # does nothing unless --follow / --say is given
     detect = MultiDetector()
     tracker = ht.HeadTracker()
     control = None if args.no_control else ht.RemoteControl(args.control_port)
@@ -187,7 +203,7 @@ def main():
             logger.info("state %s -> %s (%s)", state["mode"], new, why)
             state["mode"] = new
             hold.changed(time.monotonic())
-        # TODO following: FOLLOWING = walk to keep distance, STOPPED / NOT FOLLOWING = stand still
+            follow.on_mode(new)   # FOLLOWING = the policy walks, STOPPED / NOT FOLLOWING = stand still
 
     def send(pitch, yaw):
         try:
@@ -203,7 +219,7 @@ def main():
         tracker.release()
         send(*tracker.center())
         set_mode(NOT_FOLLOWING, why)
-        # TODO following: shoo = take a few steps back
+        # shoo only releases the lock and stops. The robot does not back away (decided 1 Dec 2026).
 
     def on_gesture(cmd, person, now):
         new = next_state(state["mode"], cmd)
@@ -270,6 +286,9 @@ def main():
             else:
                 lost_since = None
 
+            # ---- following: where the person is (distance, bearing) for the walking policy
+            follow.on_frame(target, tracker.yaw, w, h, now)
+
             # ---- gestures: read one person (see top of file), same classifier loop as live_gestures.py
             cur = target if tracker.locked else ht.nearest_to_center(people)
             if cur is not None:
@@ -331,6 +350,8 @@ def main():
             mode_txt = state_text(state["mode"], state["stopped_at"], now)
             cv2.putText(frame, mode_txt, (10, 66 + 24 * len(labels)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.9, STATE_COLORS[state["mode"]], 2)
+            if follow.enabled:
+                cv2.putText(frame, follow.status_text(), (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
             if last_fired and now - last_fired_at < 1.0:
                 cv2.putText(frame, last_fired.upper(), (10, h - 40),
                             cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 255, 255), 3)
@@ -341,7 +362,7 @@ def main():
                     lock_txt = "LOCKED (lost)"
                 control.publish_frame(frame, f"{mode_txt}  {lock_txt}  yaw {math.degrees(tracker.yaw):+.1f}  "
                                              f"pitch {math.degrees(tracker.pitch):+.1f}  {fps:.0f} fps  "
-                                             f"{len(people)} people  last {last_fired or '-'}")
+                                             f"{len(people)} people  last {last_fired or '-'}  {follow.status_text()}")
             if args.save:
                 if writer is None:
                     path = os.path.join(log_dir, run_name + ".mp4")
@@ -357,6 +378,7 @@ def main():
             if quit_now:
                 break
     finally:
+        follow.close()            # stop walking first
         send(*tracker.center())
         source.release()
         if control is not None:
