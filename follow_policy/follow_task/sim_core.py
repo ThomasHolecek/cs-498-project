@@ -59,7 +59,7 @@ class FollowSimCfg:
     """Time step of the simulated body, in seconds (50 times per second)."""
 
     # --- speed caps: the policy's output of -1..1 is scaled to these
-    max_forward: float = 0.5
+    max_forward: float = 0.4
     max_backward: float = 0.3
     max_lateral: float = 0.2
     max_yaw_rate: float = 1.0
