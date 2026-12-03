@@ -94,6 +94,15 @@ def movement_penalty(env)-> torch.Tensor:
     penalty = (relative_vel**2).sum(dim=1)
     following = (sim.mode == FOLLOW).float()
     return penalty * following
+
+def side_movement_penalty(env)-> torch.Tensor:
+    "penalty for moving laterally when in Following mode"
+    sim = env.follow_sim
+    commanded_side_vel = sim.command[:,1]
+    relative_vel = commanded_side_vel / sim.command_caps[1]
+    penalty = (relative_vel**2)
+    following = (sim.mode == FOLLOW).float()
+    return penalty * following
 # ---------------------------------------------------------------------------
 # WILL: your reward terms go below. Ideas from the plan, none of them written:
 #   - stay inside the band while in follow mode
