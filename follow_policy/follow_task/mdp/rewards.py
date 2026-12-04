@@ -48,7 +48,7 @@ def distance_reward(env, near: float = 1.0 , far: float = 1.3, width: float = 0.
     following = (sim.mode == FOLLOW).float()
     return score * following
 
-def face_target_reward(env,  wall:float = math.radians(30), width: float = math.radians(30))-> torch.Tensor:
+def face_target_reward(env,  wall:float = math.radians(10), width: float = math.radians(30))-> torch.Tensor:
     "Reward for facing the Target(person)"
     sim = env.follow_sim
     bearing = torch.abs(sim.bearing)

@@ -70,7 +70,7 @@ class RewardsCfg:
     stand_still = RewTerm(func=mdp.stand_still_penalty, weight= -3.0)
     smoothness = RewTerm(func=mdp.smoothness_penalty, weight=-0.05)
     movement = RewTerm(func=mdp.movement_penalty, weight=-0.02)
-    side_movement = RewTerm(func=mdp.side_movement_penalty, weight=-0.03)
+    side_movement = RewTerm(func=mdp.side_movement_penalty, weight=-0.3)
 
 
 
