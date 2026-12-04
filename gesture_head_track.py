@@ -50,6 +50,7 @@ Keys (window) or buttons at http://<this-machine>:8082:
 """
 
 import argparse
+import csv
 import logging
 import math
 import os
@@ -129,6 +130,84 @@ def hands_of(person, people, hands, w, h):
                            gestures=[hands.gestures[k] for k in keep] if hands.gestures else [])
 
 
+def add_settings(control, tracker, hold, tune, args, follow):
+    """Sliders on the browser page (Settings button) for the numbers worth tuning at the robot.
+    Changes apply at once and are written to the run log; they are lost on restart."""
+    def attr(obj, name, scale=1.0):
+        return (lambda: getattr(obj, name) / scale), (lambda v: setattr(obj, name, v * scale))
+
+    def key(d, k):
+        return (lambda: d[k]), (lambda v: d.__setitem__(k, v))
+
+    deg = math.radians(1.0)
+    head = "Head tracking"
+    control.add_setting("classic_head", "classic head (0 = smooth, 1 = classic)", 0, 1, 1,
+                        lambda: float(tracker.mode == "classic"),
+                        lambda v: tracker.use_mode("classic" if v >= 0.5 else "smooth"), head,
+                        "1 = the original controller (small fixed steps), to compare. The sliders below are for smooth")
+    control.add_setting("delay_s", "picture delay (s)", 0.0, 0.6, 0.01, *attr(tracker, "delay_s"), head,
+                        "how old a picture is when it arrives. Too high: overshoots. Too low: lags behind")
+    control.add_setting("catch_up", "catch-up (1/s)", 0.2, 5.0, 0.1, *attr(tracker, "catch_up"), head,
+                        "how hard it closes the gap to the person, on top of matching their speed")
+    control.add_setting("filter_pos_s", "position smoothing (s)", 0.05, 1.5, 0.05, *attr(tracker, "filter_pos_s"), head,
+                        "higher = smoother but laggier")
+    control.add_setting("filter_vel_s", "speed smoothing (s)", 0.3, 6.0, 0.1, *attr(tracker, "filter_vel_s"), head,
+                        "higher = steadier head speed, slower to react to direction changes")
+    control.add_setting("max_rate_deg", "max head speed (deg/s)", 10, 180, 5, *attr(tracker, "max_rate", deg), head)
+    control.add_setting("max_accel_deg", "max head accel (deg/s^2)", 30, 900, 10, *attr(tracker, "max_accel", deg), head,
+                        "lower = gentler starts and stops")
+    control.add_setting("hold_deg", "hold still within (deg)", 0.0, 10.0, 0.5, *attr(tracker, "hold_deg"), head,
+                        "a person standing this close to the centre does not move the head")
+    g = "Gestures"
+    control.add_setting("threshold", "gesture threshold", 0.5, 0.99, 0.01, *key(tune, "threshold"), g,
+                        "confidence needed to fire a command")
+    control.add_setting("cooldown_s", "repeat cooldown (s)", 0.2, 4.0, 0.1, *key(tune, "cooldown"), g,
+                        "the same command does not fire again within this time")
+    control.add_setting("min_state_s", "min time between states (s)", 0.0, 4.0, 0.1, *attr(hold, "hold_s"), g)
+    control.add_setting("lost_release", "release after lost (s, 0 = never)", 0.0, 10.0, 0.5, *attr(args, "lost_release"), g)
+    if follow.runner is not None:
+        w = "Walking"
+        control.add_setting("speed_scale", "walking speed (x policy)", 0.0, 1.0, 0.05, *attr(follow.runner, "speed_scale"), w,
+                            "multiplies every walking command. Start low for the first tests")
+        control.add_setting("camera_delay", "walk camera delay (s)", 0.0, 0.8, 0.05, *attr(follow.runner, "camera_delay_s"), w,
+                            "takes the robot's own motion off old pictures; stops it rocking")
+        control.add_setting("lost_hold_s", "stand still after lost (s)", 0.2, 3.0, 0.1, *attr(follow.runner, "lost_hold_s"), w)
+
+
+class FrameLog:
+    """run_logs/<run>_frames.csv: one row per frame with what every part saw and did, for looking into a run later."""
+
+    def __init__(self, path, labels):
+        self._f = open(path, "w", newline="")
+        self._w = csv.writer(self._f)
+        self._labels = labels
+        self._w.writerow(["t_s", "fps", "state", "locked", "target_seen", "people", "reader_seen"]
+                         + [f"p_{lb}" for lb in labels]
+                         + ["fired", "applied", "head_pitch_deg", "head_yaw_deg", "person_yaw_deg", "person_yaw_speed_dps",
+                            "dist_m", "dist_source", "bearing_deg", "walk_vx", "walk_vy", "walk_wz", "walk_status"])
+        self._n = 0
+        print("[log] per-frame log:", path)
+
+    def write(self, t, fps, state, tracker, target, people, reader_seen, probs, fired, applied, follow):
+        est = tracker.pursuit_estimate()
+        r = follow.runner
+        vx, vy, wz = r.last_command if r is not None else ("", "", "")
+        f3 = lambda v: "" if v is None or v == "" else f"{v:.3f}"   # noqa: E731
+        self._w.writerow([f"{t:.3f}", f"{fps:.1f}", state, int(tracker.locked), int(target is not None), len(people),
+                          int(reader_seen)] + [f"{p:.3f}" for p in probs]
+                         + [fired or "", applied or "", f"{math.degrees(tracker.pitch):.2f}", f"{math.degrees(tracker.yaw):.2f}",
+                            f"{est[0]:.2f}" if est else "", f"{est[1]:.2f}" if est else "",
+                            f3(follow.distance), follow.estimator.source if follow.enabled else "",
+                            "" if follow.bearing is None else f"{math.degrees(follow.bearing):.2f}",
+                            f3(vx), f3(vy), f3(wz), r.status if r is not None else ""])
+        self._n += 1
+        if self._n % 30 == 0:
+            self._f.flush()
+
+    def close(self):
+        self._f.close()
+
+
 def moved(a, b):
     """How far apart two Persons' boxes are (normalized), same measure as HeadTracker.choose_target."""
     (ax, ay), (bx, by) = a.box_center, b.box_center
@@ -143,6 +222,9 @@ def main():
                     help="MJPEG stream URL from k1_camera_stream.py on the robot")
     ap.add_argument("--topic", default="/camera/color/image_raw", help="ROS2 image topic (on the robot)")
     ap.add_argument("--head", choices=["print", "booster", "http"], default="print")
+    ap.add_argument("--head-mode", choices=["smooth", "classic"], default="smooth",
+                    help="smooth = follows at the person's pace (default). classic = the original small fixed steps. "
+                         "Also switchable live on the browser page (Settings)")
     ap.add_argument("--iface", default="eth0", help="network interface for the Booster SDK (--head booster)")
     ap.add_argument("--head-url", default="http://192.168.10.102:8081", help="k1_head_server.py address (--head http)")
     ap.add_argument("--model", default=os.path.join(MODEL_DIR, "gesture_gru.pt"))
@@ -184,6 +266,7 @@ def main():
     follow = follow_runner.FollowHook(args, head)   # does nothing unless --follow / --say is given
     detect = MultiDetector()
     tracker = ht.HeadTracker()
+    tracker.use_mode(args.head_mode)
     control = None if args.no_control else ht.RemoteControl(args.control_port)
 
     log_dir = os.path.join(HERE, "run_logs")
@@ -196,6 +279,15 @@ def main():
 
     state = {"mode": NOT_FOLLOWING, "stopped_at": 0.0}   # stopped_at: when the last stop fired (stop timer)
     hold = StateHold()   # recognise gestures at once, but don't flip the state back and forth
+    tune = {"threshold": args.threshold, "cooldown": COOLDOWN_S}   # changeable from the browser page
+    if control is not None:
+        add_settings(control, tracker, hold, tune, args, follow)
+
+        def log_setting(name, old, new):
+            print(f"[setting] {name}: {old:g} -> {new:g}")
+            logger.info("setting %s: %g -> %g", name, old, new)
+        control.on_setting = log_setting
+    frame_log = FrameLog(os.path.join(log_dir, run_name + "_frames.csv"), labels)
 
     def set_mode(new, why):
         if new != state["mode"]:
@@ -287,7 +379,8 @@ def main():
                 lost_since = None
 
             # ---- following: where the person is (distance, bearing) for the walking policy
-            follow.on_frame(target, tracker.yaw, w, h, now)
+            # the head yaw when this picture was taken, not the one just sent: the head keeps turning
+            follow.on_frame(target, tracker.pose_when_taken(now)[1], w, h, now)
 
             # ---- gestures: read one person (see top of file), same classifier loop as live_gestures.py
             cur = target if tracker.locked else ht.nearest_to_center(people)
@@ -314,7 +407,7 @@ def main():
                     p = torch.softmax(model(torch.tensor(x[None], dtype=torch.float32)), 1)[0].numpy()
                 probs = 0.5 * probs + 0.5 * p   # smooth over frames
                 top = int(probs.argmax())
-                if labels[top] != "none" and probs[top] >= args.threshold:
+                if labels[top] != "none" and probs[top] >= tune["threshold"]:
                     command = labels[top]
                 if command == "stop":
                     stop_seen_at = now
@@ -323,7 +416,9 @@ def main():
                     buf.clear()                # drop that motion so it isn't read again
                     probs[:] = 0
 
-            if command and (command != last_fired or now - last_fired_at > COOLDOWN_S):
+            fired = None
+            if command and (command != last_fired or now - last_fired_at > tune["cooldown"]):
+                fired = command
                 print(f"command: {command} (p={probs.max():.2f})")
                 logger.info("command %s (p=%.2f)", command, probs.max())
                 last_fired, last_fired_at = command, now
@@ -336,6 +431,8 @@ def main():
                 on_gesture(apply, reader, now)
             if state["mode"] == STOPPED and stop_left(STOPPED, state["stopped_at"], now) <= 0:
                 set_mode(FOLLOWING, "stop timer ran out")
+            frame_log.write(now - start, fps, state["mode"], tracker, target, people, cur is not None, probs,
+                            fired, apply, follow)
 
             # ---- view
             now2 = time.monotonic()
@@ -380,6 +477,7 @@ def main():
     finally:
         follow.close()            # stop walking first
         send(*tracker.center())
+        frame_log.close()
         source.release()
         if control is not None:
             control.close()

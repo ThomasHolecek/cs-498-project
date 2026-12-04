@@ -159,6 +159,7 @@ class FollowRunner:
         self.policy, self.walker = policy, walker
         self.lost_hold_s = lost_hold_s
         self.camera_delay_s = camera_delay_s
+        self.speed_scale = 1.0      # the command sent to the walker is multiplied by this (0..1), e.g. to test slowly
         self._history = []          # (time, command) of recent ticks, for the camera delay correction
         self._clock = clock
         self._lock = threading.Lock()
@@ -238,7 +239,7 @@ class FollowRunner:
         """One decision, sent to the walker. Returns the command."""
         cmd = self.decide(now)
         try:
-            self.walker.send(*cmd)
+            self.walker.send(*(c * self.speed_scale for c in cmd))
         except Exception as e:  # noqa: BLE001  (a dropped packet must not kill the loop)
             self.send_errors += 1
             if self.send_errors in (1, 10) or self.send_errors % 100 == 0:

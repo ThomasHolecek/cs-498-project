@@ -39,9 +39,11 @@ import os
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+import json
+from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
 
 import cv2
@@ -68,6 +70,11 @@ PITCH_SIGN = 1.0
 
 # Does RotateHead take radians or degrees?  Default assumption: radians.   VERIFY
 HEAD_UNITS = "radians"
+
+# Head camera field of view, used to turn "how far off centre in the picture" into an angle.
+# K1 head camera: 544 x 448, about 106.6 deg wide (same as follow_runner.K1_HFOV_DEG).     VERIFY
+CAM_HFOV_DEG = 106.6
+CAM_VFOV_DEG = math.degrees(2 * math.atan(math.tan(math.radians(CAM_HFOV_DEG) / 2) * 448 / 544))   # ~96 deg
 
 # Pose landmark indices (MediaPipe Pose, 33 landmarks)
 NOSE = 0
@@ -424,17 +431,40 @@ _VIEW_HTML = b"""<!doctype html><html><head><meta name=viewport content="width=d
 .bar{padding:8px;display:flex;gap:8px;align-items:center}
 button{font:16px system-ui;padding:8px 16px}
 img{display:block;width:100%;max-width:960px}
-#s{margin-left:auto;font-family:monospace}</style></head><body>
+#s{margin-left:auto;font-family:monospace}
+#set{max-width:960px;padding:0 8px 16px}#set[hidden]{display:none}
+#set h3{margin:12px 0 4px;font-size:14px;color:#9cf}
+.row{display:grid;grid-template-columns:minmax(120px,240px) 1fr 64px;gap:8px;align-items:center;margin:2px 0}
+.row input{width:100%}.row .v{font-family:monospace;text-align:right}.row.changed .v{color:#fc6}
+#copy{white-space:pre-wrap;font:12px monospace;color:#aaa}</style></head><body>
 <div class=bar>
 <button onclick="go('lock')">Lock (l)</button>
 <button onclick="go('release')">Release (r)</button>
 <button onclick="go('center')">Center (c)</button>
+<button id=tb onclick="toggle()" hidden>Settings</button>
 <span id=s></span></div>
 <img src="/stream.mjpg">
+<div id=set hidden></div>
 <script>
 function go(c){fetch('/'+c).then(r=>r.text()).then(t=>document.getElementById('s').textContent=t)}
-document.addEventListener('keydown',e=>{if(e.key=='l')go('lock');if(e.key=='r')go('release');if(e.key=='c')go('center')})
+document.addEventListener('keydown',e=>{if(e.target.tagName=='INPUT')return;if(e.key=='l')go('lock');if(e.key=='r')go('release');if(e.key=='c')go('center')})
 setInterval(()=>fetch('/status').then(r=>r.text()).then(t=>document.getElementById('s').textContent=t),1000)
+const box=document.getElementById('set');let start={};
+function toggle(){box.hidden=!box.hidden}
+function fmt(v,step){const d=Math.max(0,-Math.floor(Math.log10(step)));return Number(v).toFixed(d)}
+function copyText(){const lines=[...box.querySelectorAll('input')].map(i=>i.name+' = '+fmt(i.value,+i.step));
+  document.getElementById('copy').textContent=lines.join('\\n');navigator.clipboard&&navigator.clipboard.writeText(lines.join('\\n'))}
+fetch('/settings').then(r=>r.json()).then(list=>{if(!list.length)return;document.getElementById('tb').hidden=false;let group=null;
+  for(const s of list){start[s.name]=s.value;
+    if(s.group!==group){group=s.group;const h=document.createElement('h3');h.textContent=group;box.appendChild(h)}
+    const row=document.createElement('div');row.className='row';row.title=s.help||'';
+    row.innerHTML='<label>'+s.label+'</label><input type=range name="'+s.name+'" min='+s.lo+' max='+s.hi+' step='+s.step+' value='+s.value+'><span class=v>'+fmt(s.value,s.step)+'</span>';
+    const inp=row.querySelector('input'),out=row.querySelector('.v');
+    inp.oninput=()=>{out.textContent=fmt(inp.value,s.step)};
+    inp.onchange=()=>fetch('/set?name='+s.name+'&value='+inp.value).then(r=>r.text()).then(t=>{document.getElementById('s').textContent=t;
+      row.classList.toggle('changed',Math.abs(inp.value-start[s.name])>1e-9)});
+    box.appendChild(row)}
+  const b=document.createElement('div');b.innerHTML='<p><button onclick="copyText()">Copy values</button> <small>changes last until restart; copy them to keep them</small></p><div id=copy></div>';box.appendChild(b)})
 </script></body></html>"""
 
 
@@ -450,6 +480,8 @@ class RemoteControl:
         self._jpg, self._seq = None, 0
         self._status = "starting"
         self._quality = jpeg_quality
+        self._settings = {}       # name -> dict, see add_setting
+        self.on_setting = None    # called as on_setting(name, old, new) after a change, e.g. to log it
         rc = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -475,6 +507,20 @@ class RemoteControl:
                     self._text(200, f"{path[1:]} queued\n")
                 elif path == "/status":
                     self._text(200, rc._status + "\n")
+                elif path == "/settings":
+                    data = json.dumps([dict({k: v for k, v in s.items() if k not in ("get", "set")}, name=n, value=s["get"]())
+                                       for n, s in rc._settings.items()]).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                elif path == "/set":
+                    q = parse_qs(urlparse(self.path).query)
+                    try:
+                        self._text(200, rc.set_setting(q["name"][0], float(q["value"][0])) + "\n")
+                    except (KeyError, ValueError, IndexError) as e:
+                        self._text(400, f"bad setting: {e}\n")
                 elif path == "/stream.mjpg":
                     self.send_response(200)
                     self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -502,6 +548,20 @@ class RemoteControl:
         self._server.daemon_threads = True
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
         print(f"[control] open http://<this-machine-ip>:{port}  in a browser")
+
+    def add_setting(self, name, label, lo, hi, step, get, set, group="", help=""):
+        """Show a slider for a number on the page. get() reads it, set(value) changes it (called on the
+        web server's thread, so it should only assign a number). Changes last until the program stops."""
+        self._settings[name] = dict(label=label, lo=lo, hi=hi, step=step, get=get, set=set, group=group, help=help)
+
+    def set_setting(self, name, value):
+        s = self._settings[name]
+        value = _clamp(value, s["lo"], s["hi"])
+        old = s["get"]()
+        s["set"](value)
+        if self.on_setting is not None:
+            self.on_setting(name, old, value)
+        return f"{name} = {value:g}  (was {old:g})"
 
     def pop_commands(self):
         with self._cmd_lock:
@@ -542,19 +602,53 @@ class HeadTracker:
         # The last Person we believed was our target. None means no lock.
         self.last_target = None
 
-        self.kp_yaw = 0.08        #  starting value of yaw
-        self.kp_pitch = 0.06      # starting value of pitch
-        self.dead_zone = 0.05     # fraction of the frame to ignore 
-        self.max_step = 0.03      #  max radians the head may move per frame
+        # Smooth pursuit. Each frame:
+        #   1. where the person is = where the head pointed when the picture was taken (delay_s ago)
+        #      + their angle in the picture. A filter turns these readings into a smooth direction
+        #      and a speed (how fast they are moving around the robot).
+        #   2. the head turns at the person's speed, plus catch_up x the gap that is left, so it moves
+        #      along at their pace instead of jumping after them. Speeding up and slowing down is
+        #      limited by max_accel, and when they stand still near the centre the head eases to a stop.
+        self.delay_s = 0.2        # camera + detection delay: picture age when update() gets it    VERIFY on the robot
+        self.filter_pos_s = 0.3   # seconds for the position estimate to follow the readings (higher = smoother, laggier)
+        self.filter_vel_s = 2.0   # same for the speed estimate (higher = steadier speed). Both in seconds, so fps doesn't matter
+        self.catch_up = 2.0       # 1/s: a 10 deg gap adds 20 deg/s on top of the person's own speed
+        self.max_rate = math.radians(90)     # fastest the head turns, rad/s
+        self.max_accel = math.radians(300)   # fastest it speeds up / slows down, rad/s^2
+        self.hold_deg = 3.0       # person within this of the head's aim and...
+        self.hold_speed_deg = 5.0 # ...moving slower than this (deg/s): ease to a stop and hold still
         self.max_jump = 0.2       # max distance the target can move in one frame
+        # "smooth" (above) or "classic": the original controller, small fixed steps each frame. Kept to compare.
+        self.mode = "smooth"
+        self.kp_yaw, self.kp_pitch = 0.08, 0.06   # classic: step = kp x how far off centre (-1..1)
+        self.dead_zone = 0.05                     # classic: ignore errors smaller than this
+        self.max_step = 0.03                      # classic: max radians per frame
+        self._last_t = None       # time of the last update
+        self._history = deque(maxlen=60)   # (time, pitch, yaw) of recent commands
+        self._reset_pursuit()
+
+    def _reset_pursuit(self):
+        self._est = None          # person's direction [pitch, yaw], radians
+        self._est_vel = [0.0, 0.0]   # its rate of change, rad/s
+        self._est_t = None
+        self._head_vel = [0.0, 0.0]
+
+    def use_mode(self, mode):
+        """Switch between "smooth" and "classic" head control (also while running)."""
+        if mode not in ("smooth", "classic"):
+            raise ValueError(f"head mode must be smooth or classic, not {mode!r}")
+        self.mode = mode
+        self._reset_pursuit()
 
     # ---------------------------------------------------------------- lock
     def lock_on(self, person):
         """Called when the gesture fires (or you press 'l'). person is who gestured."""
         self.last_target = person
+        self._reset_pursuit()
 
     def release(self):
         self.last_target = None
+        self._reset_pursuit()
 
     @property
     def locked(self):
@@ -562,20 +656,30 @@ class HeadTracker:
 
     # ---------------------------------------------------------------- target
     
-    def choose_target(self, people):
+    def choose_target(self, people, now=None):
         """
         people: list[Person] detected this frame (may be empty).
+        now: time in seconds (default: the clock).
         Returns the Person that is our locked target this frame, or None.
 
+        Once the tracker knows how the target is moving, it compares everyone with where the target
+        should be by now (so two people crossing are told apart by their direction); before that,
+        with where the target was last frame.
         """
-        def distance( person):
-            last_x , last_y = self.last_target.box_center
-            person_x, person_y = person.box_center
-            return math.hypot(last_x - person_x, last_y - person_y)
         if self.last_target is None: #if there is no target
             return None
         if not people: #if there are no people in the frame
             return None
+        now = time.monotonic() if now is None else now
+        expected = self._expected_in_picture(now)
+        if expected is not None:
+            def distance(person):
+                return math.hypot(person.cx - expected[0], person.cy - expected[1])
+        else:
+            def distance(person):
+                last_x, last_y = self.last_target.box_center
+                person_x, person_y = person.box_center
+                return math.hypot(last_x - person_x, last_y - person_y)
         nearest_person = min(people, key=distance) #find person in the people the robot sees who is closest to the last frame's target
 
         if distance(nearest_person) > self.max_jump: #if the nearest person is to far away from the last frame
@@ -586,37 +690,114 @@ class HeadTracker:
         
 
     # ---------------------------------------------------------------- control
-    def update(self, target):
+    def update(self, target, now=None):
         """
         target: the Person to center on, or None.
+        now: time in seconds (default: the clock). The simulator passes its own.
         Returns (pitch_rad, yaw_rad) for the head this frame.
-
-        TODO 
-        Optional once it works: smooth target.cx/cy with a moving average before
-        computing error, so a jittery detection does not shake the head.
         """
+        now = time.monotonic() if now is None else now
+        dt = 0.1 if self._last_t is None else _clamp(now - self._last_t, 0.0, 0.3)
+        self._last_t = now
+        self._history.append((now, self.pitch, self.yaw))
         if target is None:
+            self._head_vel = [0.0, 0.0]      # lost: hold where we are
             return self.pitch, self.yaw
+        if self.mode == "classic":
+            return self._update_classic(target)
 
-        error_x = (target.cx - 0.5) * 2 #0.5 center of our frame
+        error_x = (target.cx - 0.5) * 2 # -1 (left edge) .. 1 (right edge)
         error_y = (target.cy - 0.5) * 2
 
-        if abs(error_x) < self.dead_zone: #robots head does not have to perfectly be centered on the target, ignores small errors making head movement more smooth
+        # how far off the camera's axis the person is, in radians
+        angle_x = math.atan(error_x * math.tan(math.radians(CAM_HFOV_DEG) / 2))
+        angle_y = math.atan(error_y * math.tan(math.radians(CAM_VFOV_DEG) / 2))
+
+        # where the person is = where the head pointed when the picture was taken + their angle in it
+        pitch_then, yaw_then = self._pose_at(now - self.delay_s)
+        seen = [pitch_then + angle_y * PITCH_SIGN, yaw_then + angle_x * YAW_SIGN]
+
+        # 1. filter the readings into a smooth direction and speed (an alpha-beta filter)
+        if self._est is None or now - self._est_t > 0.5:      # first sighting, or after a gap: start fresh
+            self._est, self._est_vel = list(seen), [0.0, 0.0]
+        else:
+            gap_t = max(now - self._est_t, 1e-3)
+            a = 1.0 - math.exp(-gap_t / self.filter_pos_s)   # share of this reading that counts, from the time constants
+            b = 1.0 - math.exp(-gap_t / self.filter_vel_s)
+            for i in range(2):
+                predicted = self._est[i] + self._est_vel[i] * gap_t
+                r = seen[i] - predicted
+                self._est[i] = predicted + a * r
+                self._est_vel[i] = _clamp(self._est_vel[i] + b * r / gap_t, -self.max_rate, self.max_rate)
+        self._est_t = now
+
+        # 2. head speed = the person's speed + catch_up x the gap, with limited acceleration
+        pose = [self.pitch, self.yaw]
+        for i in range(2):
+            where_now = self._est[i] + self._est_vel[i] * self.delay_s   # the reading was delay_s old
+            gap = where_now - pose[i]
+            if abs(gap) < math.radians(self.hold_deg) and abs(self._est_vel[i]) < math.radians(self.hold_speed_deg):
+                want_vel = 0.0
+            else:
+                want_vel = _clamp(self._est_vel[i] + self.catch_up * gap, -self.max_rate, self.max_rate)
+            self._head_vel[i] += _clamp(want_vel - self._head_vel[i], -self.max_accel * dt, self.max_accel * dt)
+            pose[i] += self._head_vel[i] * dt
+
+        self.pitch, self.yaw = clamp_head(*pose) # makes sure pitch and yaw are never outside of the robots limits
+        if self.pitch != pose[0]:
+            self._head_vel[0] = 0.0          # at the limit: don't keep pushing
+        if self.yaw != pose[1]:
+            self._head_vel[1] = 0.0
+        return self.pitch, self.yaw
+
+    def _update_classic(self, target):
+        """The original controller: each frame, step kp x the error, at most max_step radians."""
+        error_x = (target.cx - 0.5) * 2 #0.5 center of our frame
+        error_y = (target.cy - 0.5) * 2
+        if abs(error_x) < self.dead_zone: #ignore small errors so the head is not always moving
             error_x = 0.0
         if abs(error_y) < self.dead_zone:
             error_y = 0.0
-
-        step_yaw = self.kp_yaw * error_x #how much the head is off from the center multiplied by the proportional gain to get the step size, the greater the error the larger the step size
-        step_pitch = self.kp_pitch * error_y 
-
-        step_yaw = _clamp(step_yaw, -self.max_step, self.max_step) # if the step size is too large (if the person was barely in frame) it wont overshoot and jerk the head around, it will just move the max step size
-        step_pitch = _clamp(step_pitch, -self.max_step, self.max_step)
-
+        step_yaw = _clamp(self.kp_yaw * error_x, -self.max_step, self.max_step)
+        step_pitch = _clamp(self.kp_pitch * error_y, -self.max_step, self.max_step)
         self.yaw += step_yaw * YAW_SIGN # which way is up and down for the robot
         self.pitch += step_pitch * PITCH_SIGN
-
-        self.pitch, self.yaw = clamp_head(self.pitch, self.yaw) # makes sure pitch and yaw are never outside of the robots limits
+        self.pitch, self.yaw = clamp_head(self.pitch, self.yaw) # never outside the robot's limits
         return self.pitch, self.yaw
+
+    def pursuit_estimate(self):
+        """(person yaw, person yaw speed) in degrees and deg/s, in the head's yaw convention, or None."""
+        if self._est is None:
+            return None
+        return math.degrees(self._est[1]), math.degrees(self._est_vel[1])
+
+    def pose_when_taken(self, now=None):
+        """(pitch, yaw) the head had when the current picture was taken (delay_s ago). Use this rather
+        than self.yaw to turn a place in the picture into a direction: the head has moved on since."""
+        return self._pose_at((time.monotonic() if now is None else now) - self.delay_s)
+
+    def _expected_in_picture(self, now):
+        """Where the target should show up in a picture arriving now, as (cx, cy), from the pursuit filter.
+        None if the filter has no recent estimate."""
+        if self._est is None or now - self._est_t > 0.5:
+            return None
+        pitch_then, yaw_then = self._pose_at(now - self.delay_s)   # the head pose this picture was taken at
+        ahead = now - self._est_t
+        off_x = (self._est[1] + self._est_vel[1] * ahead - yaw_then) * YAW_SIGN
+        off_y = (self._est[0] + self._est_vel[0] * ahead - pitch_then) * PITCH_SIGN
+        if abs(off_x) >= math.pi / 2 or abs(off_y) >= math.pi / 2:
+            return None
+        return (0.5 + math.tan(off_x) / (2 * math.tan(math.radians(CAM_HFOV_DEG) / 2)),
+                0.5 + math.tan(off_y) / (2 * math.tan(math.radians(CAM_VFOV_DEG) / 2)))
+
+    def _pose_at(self, t):
+        """The head pose commanded at time t (the newest command at or before t)."""
+        pose = self._history[0][1:] if self._history else (self.pitch, self.yaw)
+        for when, p, y in self._history:
+            if when > t:
+                break
+            pose = (p, y)
+        return pose
 
     def center(self):
         self.pitch, self.yaw = 0.0, 0.0
@@ -660,6 +841,8 @@ def main():
     ap.add_argument("--topic", default="/camera/color/image_raw",
                     help="ROS2 image topic (on the robot; list them with k1_camera_stream.py --list)")
     ap.add_argument("--head", choices=["print", "booster", "http"], default="print")
+    ap.add_argument("--head-mode", choices=["smooth", "classic"], default="smooth",
+                    help="smooth = follows at the person's pace (default). classic = the original small fixed steps")
     ap.add_argument("--iface", default="eth0", help="network interface for the Booster SDK (--head booster)")
     ap.add_argument("--head-url", default="http://192.168.10.102:8081",
                     help="k1_head_server.py address (--head http)")
@@ -687,6 +870,7 @@ def main():
 
     detector = PoseDetector(args.model)
     tracker = HeadTracker()
+    tracker.use_mode(args.head_mode)
     control = None if args.no_control else RemoteControl(args.control_port)
     if args.no_window and control is None:
         print("[warn] --no-window with --no-control: no way to lock. Use --auto-lock or drop --no-control.")

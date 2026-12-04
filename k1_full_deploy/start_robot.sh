@@ -43,4 +43,4 @@ $PY tools.py wait "$BASE/" 20 || { echo "The head server did not start. Last lin
 
 echo "[start_robot] gestures + head tracking$([ "$MODE" = follow ] && echo ' + following')"
 $PY gesture_head_track.py --source ros2 --topic "$COLOR_TOPIC" --head http --head-url "$BASE" \
-    --no-window --control-port "$VIEW_PORT" --say "$SAY" $FOLLOW_FLAGS
+    --no-window --control-port "$VIEW_PORT" --say "$SAY" --head-mode "${HEAD_MODE:-smooth}" $FOLLOW_FLAGS
