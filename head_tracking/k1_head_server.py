@@ -55,6 +55,9 @@ MAX_BACKWARD = 0.3    # m/s
 MAX_SIDEWAYS = 0.2    # m/s
 MAX_TURN = 1.0        # rad/s
 WALK_TIMEOUT_S = 0.5  # no /move for this long -> the server sends a stop
+# The real walker may not move at the speed it is told. Each command is multiplied by these just before the SDK.
+# 1.0 = send the command as it is. 0.4 = send 40% of it (for a robot that walks 2.5 times too fast).
+_scale = {"speed": 1.0, "turn": 1.0}
 
 _client = None
 _lock = threading.Lock()
@@ -116,10 +119,11 @@ def move(vx, vy, wz):
     vx = _clamp(vx, -MAX_BACKWARD, MAX_FORWARD)
     vy = _clamp(vy, -MAX_SIDEWAYS, MAX_SIDEWAYS)
     wz = _clamp(wz, -MAX_TURN, MAX_TURN)
-    err = _send_move(vx, vy, wz)
+    sx, sy, sw = vx * _scale["speed"], vy * _scale["speed"], wz * _scale["turn"]
+    err = _send_move(sx, sy, sw)
     _walk.update(cmd=(vx, vy, wz), at=time.monotonic())
     _walk["n"] += 1
-    return (False, err) if err else (True, "ok vx=%.3f vy=%.3f wz=%.3f" % (vx, vy, wz))
+    return (False, err) if err else (True, "ok vx=%.3f vy=%.3f wz=%.3f  sent %.3f %.3f %.3f" % (vx, vy, wz, sx, sy, sw))
 
 
 def stop_walking(why="stop"):
@@ -242,6 +246,10 @@ def main():
                          "RotateHeadWithTime, the head glides to each new angle over that many milliseconds")
     ap.add_argument("--walk", action="store_true",
                     help="allow /move to make the robot walk. Without this, walking commands are refused")
+    ap.add_argument("--speed-scale", type=float, default=1.0,
+                    help="multiply forward and sideways commands by this before the SDK (0 to 1). "
+                         "Use it when the real robot walks faster than commanded")
+    ap.add_argument("--turn-scale", type=float, default=1.0, help="the same for the turn command (0 to 1)")
     ap.add_argument("--sounds", default=_sound["dir"], help="folder with the .wav files for /say")
     ap.add_argument("--sound", choices=["auto", "player", "sdk"], default="auto",
                     help="how to play sounds: player = paplay/aplay, sdk = the SDK's PlaySound, "
@@ -250,6 +258,7 @@ def main():
     _state["units"] = "degrees" if args.degrees else "radians"
     _state["head_ms"] = max(0, args.head_ms)
     _walk["enabled"] = args.walk
+    _scale.update(speed=_clamp(args.speed_scale, 0.0, 1.0), turn=_clamp(args.turn_scale, 0.0, 1.0))
     _sound.update(dir=os.path.abspath(args.sounds), backend=args.sound)
 
     if not args.dry_run:
@@ -260,6 +269,7 @@ def main():
         print(f"[sdk] connected on {args.iface}")
     else:
         print("[sdk] DRY RUN, commands will be logged only")
+    print("[walk] speed scale %.2f, turn scale %.2f" % (_scale["speed"], _scale["turn"]))
     print("[walk] " + ("ON. Put the robot in walking mode yourself. This server will not change its mode."
                        if args.walk else "off (start with --walk to allow /move)"))
 

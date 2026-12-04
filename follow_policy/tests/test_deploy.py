@@ -455,11 +455,26 @@ def test_head_server_refuses_to_walk_without_the_flag():
 
 def test_head_server_clamps_walking_commands(head_server):
     code, body = get(head_server + "/move?vx=5&vy=-5&wz=9")
-    assert code == 200 and body == "ok vx=0.400 vy=-0.200 wz=1.000"
-    assert get(head_server + "/move?vx=-5&vy=0&wz=-9")[1] == "ok vx=-0.300 vy=0.000 wz=-1.000"
+    assert code == 200 and body.startswith("ok vx=0.400 vy=-0.200 wz=1.000")
+    assert get(head_server + "/move?vx=-5&vy=0&wz=-9")[1].startswith("ok vx=-0.300 vy=0.000 wz=-1.000")
     assert get(head_server + "/move?vx=0.2")[0] == 400
     assert get(head_server + "/move?vx=nan&vy=0&wz=0")[0] != 200
     assert "walking=ON" in get(head_server + "/")[1]
+
+
+def test_head_server_speed_scale_shrinks_what_is_sent():
+    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "head_tracking")))
+    import importlib
+    hs = importlib.import_module("k1_head_server")
+    old = (dict(hs._walk), dict(hs._scale), hs._client)
+    try:
+        hs._client = None; hs._walk["enabled"] = True; hs._scale.update(speed=0.4, turn=0.5)
+        ok, text = hs.move(9, -9, 9)                      # clamped to 0.4, -0.2, 1.0 and then scaled
+        assert ok and hs._calls[-1] == ("Move", 0.16, -0.08, 0.5)
+        assert hs._walk["cmd"] == (0.4, -0.2, 1.0)        # the status still shows the unscaled command
+        hs.stop_walking(); assert hs._calls[-1] == ("Move", 0.0, 0.0, 0.0)
+    finally:
+        hs._walk.clear(); hs._walk.update(old[0]); hs._scale.update(old[1]); hs._client = old[2]
 
 
 def test_head_server_stops_by_itself_when_commands_stop_arriving(head_server):

@@ -24,6 +24,7 @@ head_tracking/sounds/not_following.wav
 follow_policy/deploy/__init__.py
 follow_policy/deploy/follow_runner.py
 follow_policy/deploy/policy_k1_follow.npz
+follow_policy/deploy/policy_k1_follow_v2.npz
 "
 for f in $FILES; do
   mkdir -p "$OUT/$(dirname "$f")"
